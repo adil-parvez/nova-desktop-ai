@@ -1,0 +1,119 @@
+"""Interfaces for controlling the computer.
+
+The agent only talks to these interfaces. ``windows.py`` implements them with
+Windows UI Automation (pywinauto), SendInput and mss; ``fake.py`` implements them
+in memory so the agent can be tested on any OS.
+
+All methods are synchronous and are run on one dedicated automation thread
+(see ``runner.py``), because UI Automation / COM objects are thread-bound.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from typing import Protocol
+
+from pydantic import BaseModel
+
+
+class WindowInfo(BaseModel):
+    handle: int
+    title: str
+    process: str = ""
+    class_name: str = ""
+    focused: bool = False
+
+
+class Rect(BaseModel):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return (self.left + self.right) // 2, (self.top + self.bottom) // 2
+
+
+class UIElement(BaseModel):
+    name: str
+    control_type: str
+    automation_id: str = ""
+    rect: Rect | None = None
+    enabled: bool = True
+
+
+class Screenshot(BaseModel):
+    jpeg: bytes
+    width: int
+    height: int
+    original_width: int
+    original_height: int
+
+
+class AutomationError(Exception):
+    """An automation step failed; message is shown to the user and the model."""
+
+
+class Cancelled(AutomationError):
+    def __init__(self):
+        super().__init__("Stopped by the user.")
+
+
+class AppController(Protocol):
+    def launch(self, app: str, timeout_s: float) -> WindowInfo: ...
+    def list_windows(self) -> list[WindowInfo]: ...
+    def foreground(self) -> WindowInfo | None: ...
+    def focus(self, title_contains: str) -> WindowInfo: ...
+    def close(self, handle: int) -> None: ...
+
+
+class InputController(Protocol):
+    def type_text(self, text: str, cancel: threading.Event) -> None: ...
+    def press_keys(self, keys: list[str]) -> None: ...
+    def click_at(self, x: int, y: int, button: str = "left", double: bool = False) -> None: ...
+    def scroll(self, clicks: int, x: int | None = None, y: int | None = None) -> None: ...
+
+
+class ScreenReader(Protocol):
+    def window_text(self, handle: int, char_budget: int) -> str: ...
+    def list_elements(self, handle: int, limit: int) -> list[UIElement]: ...
+    def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement: ...
+    def set_edit_text(self, handle: int, name: str | None, text: str) -> None: ...
+
+
+class ScreenCapture(Protocol):
+    def capture(self, max_width: int, jpeg_quality: int) -> Screenshot: ...
+
+
+class FileDialogs(Protocol):
+    def save_active_document(self, path: str, timeout_s: float) -> str:
+        """Save the document in the foreground app to ``path`` via its Save dialog.
+
+        Returns the final saved path. ``path`` has already been validated by the
+        folder guard; implementations must not change it.
+        """
+        ...
+
+
+@dataclass
+class ComputerBackend:
+    apps: AppController
+    input: InputController
+    reader: ScreenReader
+    screen: ScreenCapture
+    dialogs: FileDialogs
+    name: str = "unknown"
+
+
+SAVE_DIALOG_TITLES = ("save as", "save file", "save")
+
+
+def is_file_dialog(w: WindowInfo | None) -> bool:
+    """True when a Save/Open dialog has focus. Raw typing there is blocked by policy,
+    so file paths can only be entered through the validated save tool."""
+    if w is None:
+        return False
+    t = w.title.strip().lower()
+    return w.class_name == "#32770" and (t in SAVE_DIALOG_TITLES or t in ("open", "save as"))

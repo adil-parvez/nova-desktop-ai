@@ -1,0 +1,444 @@
+"""MVP tools. Each tool validates input, declares its risk, and checks its own result."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from nova.computer.apps import APPS, find_app
+from nova.computer.base import AutomationError, is_file_dialog
+from nova.security.paths import PathRejected
+from nova.tools.base import Assessment, Risk, Tool, ToolContext, ToolRegistry, ToolResult
+
+SENSITIVE_WORDS = (
+    "delete", "remove", "send", "publish", "post", "pay", "buy", "purchase", "order", "checkout",
+    "submit", "install", "uninstall", "sign in", "log in", "login", "sign out", "transfer",
+    "format", "erase", "reset", "share", "upload",
+)
+
+
+def _sensitive(text: str) -> bool:
+    t = text.lower()
+    return any(w in t for w in SENSITIVE_WORDS)
+
+
+def _deny(desc: str, reason: str) -> Assessment:
+    return Assessment(risk=Risk.DENY, description=desc, deny_reason=reason)
+
+
+async def _dialog_in_front(ctx: ToolContext) -> bool:
+    return is_file_dialog(await ctx.auto(ctx.computer.apps.foreground))
+
+
+# ---------------------------------------------------------------- apps
+class LaunchApp(Tool):
+    name = "launch_app"
+    summary = "Open an allowed application: notepad, calculator, chrome, edge, explorer."
+
+    class Args(BaseModel):
+        app: str = Field(..., min_length=1, max_length=40)
+
+    def describe(self, a):
+        return f"Open {a.app}"
+
+    async def assess(self, a, ctx):
+        spec = find_app(a.app, ctx.settings.allowed_apps)
+        if spec is None:
+            return _deny(self.describe(a), f"'{a.app}' is not in the list of apps NOVA may open.")
+        return Assessment(risk=Risk.SAFE, description=f"Open {spec.display}")
+
+    async def run(self, a, ctx):
+        spec = find_app(a.app, ctx.settings.allowed_apps)
+        assert spec is not None
+        w = await ctx.auto(ctx.computer.apps.launch, spec.key, 20.0, timeout_s=30.0)
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        ok = spec.matches(w.title, w.class_name)
+        return ToolResult(ok=ok, verified=ok and fg is not None and fg.handle == w.handle,
+                          message=f"{spec.display} is open: window '{w.title}'.",
+                          data={"handle": w.handle, "title": w.title})
+
+
+class ListWindows(Tool):
+    name = "list_windows"
+    summary = "List open windows and which one is in front."
+
+    class Args(BaseModel):
+        pass
+
+    def describe(self, a):
+        return "List open windows"
+
+    async def run(self, a, ctx):
+        ws = await ctx.auto(ctx.computer.apps.list_windows)
+        lines = [f"{'* ' if w.focused else '- '}{w.title}" for w in ws[:30]]
+        return ToolResult(ok=True, message="Open windows:\n" + ("\n".join(lines) or "(none)"))
+
+
+class FocusWindow(Tool):
+    name = "focus_window"
+    summary = "Bring a window to the front by part of its title."
+
+    class Args(BaseModel):
+        title_contains: str = Field(..., min_length=1, max_length=200)
+
+    def describe(self, a):
+        return f"Switch to the window '{a.title_contains}'"
+
+    async def run(self, a, ctx):
+        w = await ctx.auto(ctx.computer.apps.focus, a.title_contains)
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        ok = fg is not None and fg.handle == w.handle
+        return ToolResult(ok=ok, verified=ok, message=f"'{w.title}' is in front." if ok else
+                          f"Tried to switch to '{w.title}' but another window is in front.")
+
+
+class CloseWindow(Tool):
+    name = "close_window"
+    summary = "Close a window by part of its title (asks the user first)."
+
+    class Args(BaseModel):
+        title_contains: str = Field(..., min_length=1, max_length=200)
+
+    def describe(self, a):
+        return f"Close the window '{a.title_contains}'. Unsaved work in it may be lost."
+
+    async def assess(self, a, ctx):
+        return Assessment(risk=Risk.CONFIRM, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        w = await ctx.auto(ctx.computer.apps.focus, a.title_contains)
+        await ctx.auto(ctx.computer.apps.close, w.handle)
+        await asyncio.sleep(0.3)
+        still = [x for x in await ctx.auto(ctx.computer.apps.list_windows) if x.handle == w.handle]
+        return ToolResult(ok=not still, verified=not still,
+                          message=f"Closed '{w.title}'." if not still else
+                          f"'{w.title}' is still open (it may be asking to save).")
+
+
+# ---------------------------------------------------------------- keyboard / mouse
+class TypeText(Tool):
+    name = "type_text"
+    summary = "Type text into the window in front."
+
+    class Args(BaseModel):
+        text: str = Field(..., min_length=1, max_length=5000)
+
+    def describe(self, a):
+        preview = a.text if len(a.text) <= 80 else a.text[:77] + "..."
+        return f"Type \"{preview}\""
+
+    async def assess(self, a, ctx):
+        if await _dialog_in_front(ctx):
+            return _deny(self.describe(a),
+                         "A file dialog is open. Use save_file to choose where to save.")
+        return Assessment(risk=Risk.SAFE, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is None:
+            return ToolResult(ok=False, message="No window is in front to type into.")
+        timeout = max(ctx.settings.agent.action_timeout_s, len(a.text) * 0.05 + 10)
+        await ctx.auto(ctx.computer.input.type_text, a.text, ctx.cancel, timeout_s=timeout)
+        try:
+            after = await ctx.auto(ctx.computer.reader.window_text, fg.handle, 20000)
+        except AutomationError:
+            after = ""
+        tail = a.text.strip()[-40:]
+        seen = bool(tail) and tail in after.replace("\r\n", "\n")
+        return ToolResult(ok=True, verified=seen,
+                          message=f"Typed {len(a.text)} characters into '{fg.title}'." +
+                          ("" if seen else " Could not confirm the text appeared."))
+
+
+SAFE_SHORTCUTS = {
+    "enter", "tab", "shift+tab", "esc", "escape", "up", "down", "left", "right", "home", "end",
+    "pageup", "pagedown", "backspace", "space", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z",
+    "ctrl+y", "ctrl+n", "ctrl+t", "ctrl+l", "ctrl+f", "ctrl+home", "ctrl+end", "f5",
+    "ctrl+shift+tab", "ctrl+tab", "alt+tab",
+}
+CONFIRM_SHORTCUTS = {"alt+f4": "close the window", "ctrl+w": "close the current tab or window",
+                     "delete": "delete the selection", "ctrl+p": "print", "ctrl+q": "quit the app",
+                     "ctrl+enter": "send or submit"}
+BLOCKED_SHORTCUTS = {
+    "ctrl+alt+delete": "Security screen shortcuts are blocked.",
+    "ctrl+alt+del": "Security screen shortcuts are blocked.",
+    "ctrl+shift+esc": "Opening Task Manager is blocked.",
+    "ctrl+s": "Use save_file so the save location can be checked.",
+    "ctrl+shift+s": "Use save_file so the save location can be checked.",
+    "ctrl+o": "Opening files through dialogs is not supported yet.",
+}
+
+
+def normalise_combo(keys: list[str]) -> str:
+    order = {"ctrl": 0, "control": 0, "alt": 1, "shift": 2, "win": 3}
+    ks = [k.strip().lower().replace("control", "ctrl") for k in keys if k.strip()]
+    mods = sorted((k for k in ks if k in order), key=lambda k: order[k])
+    rest = [k for k in ks if k not in order]
+    return "+".join(mods + rest)
+
+
+class PressKeys(Tool):
+    name = "press_keys"
+    summary = 'Press a key or shortcut, e.g. ["enter"] or ["ctrl","a"].'
+
+    class Args(BaseModel):
+        keys: list[str] = Field(..., min_length=1, max_length=4)
+
+    def describe(self, a):
+        return f"Press {'+'.join(a.keys)}"
+
+    async def assess(self, a, ctx):
+        combo = normalise_combo(a.keys)
+        if "win" in combo.split("+"):
+            return _deny(self.describe(a), "Windows-key shortcuts are blocked.")
+        if combo in BLOCKED_SHORTCUTS:
+            return _deny(self.describe(a), BLOCKED_SHORTCUTS[combo])
+        if await _dialog_in_front(ctx) and combo not in ("esc", "escape"):
+            return _deny(self.describe(a), "A file dialog is open. Use save_file, or press esc.")
+        if combo in SAFE_SHORTCUTS:
+            return Assessment(risk=Risk.SAFE, description=self.describe(a))
+        reason = CONFIRM_SHORTCUTS.get(combo, "an unlisted shortcut")
+        return Assessment(risk=Risk.CONFIRM, description=f"Press {combo} ({reason})")
+
+    async def run(self, a, ctx):
+        before = await ctx.auto(ctx.computer.apps.foreground)
+        await ctx.auto(ctx.computer.input.press_keys, a.keys)
+        after = await ctx.auto(ctx.computer.apps.foreground)
+        msg = f"Pressed {normalise_combo(a.keys)}."
+        if after and (before is None or after.handle != before.handle):
+            msg += f" Window in front is now '{after.title}'."
+        return ToolResult(ok=True, message=msg)
+
+
+class ListControls(Tool):
+    name = "list_controls"
+    summary = "List clickable controls (buttons, menus, text boxes) in the window in front."
+
+    class Args(BaseModel):
+        limit: int = Field(40, ge=1, le=150)
+
+    def describe(self, a):
+        return "Look at the buttons and controls in the window"
+
+    async def run(self, a, ctx):
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is None:
+            return ToolResult(ok=False, message="No window is in front.")
+        els = await ctx.auto(ctx.computer.reader.list_elements, fg.handle, a.limit)
+        lines = []
+        for e in els:
+            pos = f" at {e.rect.center}" if e.rect else ""
+            lines.append(f"- {e.control_type} '{e.name}'{pos}{'' if e.enabled else ' (disabled)'}")
+        return ToolResult(ok=True, message=f"Controls in '{fg.title}':\n" + ("\n".join(lines) or
+                                                                             "(none found)"))
+
+
+class ClickControl(Tool):
+    name = "click_control"
+    summary = "Click a button or control by its name in the window in front (preferred way to click)."
+
+    class Args(BaseModel):
+        name: str = Field(..., min_length=1, max_length=200)
+        control_type: str | None = Field(None, max_length=40)
+
+    def describe(self, a):
+        return f"Click '{a.name}'"
+
+    async def assess(self, a, ctx):
+        if _sensitive(a.name):
+            return Assessment(risk=Risk.CONFIRM,
+                              description=f"Click '{a.name}' (may change or send something)")
+        return Assessment(risk=Risk.SAFE, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is None:
+            return ToolResult(ok=False, message="No window is in front.")
+        el = await ctx.auto(ctx.computer.reader.click_element, fg.handle, a.name, a.control_type)
+        return ToolResult(ok=True, message=f"Clicked {el.control_type} '{el.name}' in '{fg.title}'.")
+
+
+class ClickAt(Tool):
+    name = "click_at"
+    summary = "Click screen coordinates. Only when click_control cannot find the control."
+
+    class Args(BaseModel):
+        x: int = Field(..., ge=0, le=20000)
+        y: int = Field(..., ge=0, le=20000)
+        button: Literal["left", "right"] = "left"
+        double: bool = False
+
+    def describe(self, a):
+        kind = "Double-click" if a.double else ("Right-click" if a.button == "right" else "Click")
+        return f"{kind} at screen position ({a.x}, {a.y})"
+
+    async def assess(self, a, ctx):
+        # Coordinate clicks cannot be checked semantically, so the user confirms them.
+        return Assessment(risk=Risk.CONFIRM, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        await ctx.auto(ctx.computer.input.click_at, a.x, a.y, a.button, a.double)
+        return ToolResult(ok=True, message=f"{self.describe(a)} done.")
+
+
+class Scroll(Tool):
+    name = "scroll"
+    summary = "Scroll the window in front. Positive scrolls up, negative scrolls down."
+
+    class Args(BaseModel):
+        clicks: int = Field(..., ge=-50, le=50)
+
+    def describe(self, a):
+        return f"Scroll {'up' if a.clicks > 0 else 'down'} {abs(a.clicks)}"
+
+    async def run(self, a, ctx):
+        await ctx.auto(ctx.computer.input.scroll, a.clicks)
+        return ToolResult(ok=True, message=f"{self.describe(a)} done.")
+
+
+# ---------------------------------------------------------------- screen
+class ReadWindow(Tool):
+    name = "read_window"
+    summary = "Read the visible text of the window in front."
+
+    class Args(BaseModel):
+        pass
+
+    def describe(self, a):
+        return "Read the text in the window"
+
+    async def run(self, a, ctx):
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is None:
+            return ToolResult(ok=False, message="No window is in front.")
+        text = await ctx.auto(ctx.computer.reader.window_text, fg.handle,
+                              ctx.settings.agent.observation_char_budget)
+        return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text or '(no readable text)'}")
+
+
+class TakeScreenshot(Tool):
+    name = "take_screenshot"
+    summary = "Save a screenshot of the screen (for the user's record)."
+
+    class Args(BaseModel):
+        pass
+
+    def describe(self, a):
+        return "Take a screenshot"
+
+    async def run(self, a, ctx):
+        s = ctx.settings.screen
+        shot = await ctx.auto(ctx.computer.screen.capture, s.screenshot_max_width,
+                              s.screenshot_jpeg_quality)
+        folder = ctx.data_dir / "screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{ctx.task_id}-{uuid.uuid4().hex[:8]}.jpg"
+        path.write_bytes(shot.jpeg)
+        return ToolResult(ok=True, verified=path.exists(),
+                          message=f"Screenshot saved ({shot.width}x{shot.height}).",
+                          data={"screenshot": str(path)})
+
+
+# ---------------------------------------------------------------- files
+class SaveFile(Tool):
+    name = "save_file"
+    summary = "Save the document in the window in front to a full file path in an approved folder."
+
+    class Args(BaseModel):
+        path: str = Field(..., min_length=3, max_length=260)
+
+    def describe(self, a):
+        return f"Save the document as {a.path}"
+
+    async def assess(self, a, ctx):
+        try:
+            p = ctx.folders.check(a.path)
+        except PathRejected as e:
+            return _deny(self.describe(a), str(e))
+        if p.exists():
+            return Assessment(risk=Risk.CONFIRM, description=f"Replace the existing file {p}")
+        return Assessment(risk=Risk.SAFE, description=f"Save the document as {p}")
+
+    async def run(self, a, ctx):
+        p = ctx.folders.check(a.path)  # re-check at run time
+        if not p.parent.exists():
+            return ToolResult(ok=False, message=f"The folder {p.parent} does not exist.")
+        before = p.stat().st_mtime if p.exists() else None
+        saved = await ctx.auto(ctx.computer.dialogs.save_active_document, str(p), 15.0,
+                               timeout_s=30.0)
+        ok = os.path.exists(saved) and (before is None or os.path.getmtime(saved) != before)
+        size = os.path.getsize(saved) if os.path.exists(saved) else 0
+        return ToolResult(ok=ok, verified=ok, message=f"Saved {saved} ({size} bytes)." if ok else
+                          f"The file {saved} was not written.", data={"path": saved})
+
+
+# ---------------------------------------------------------------- browser
+class OpenWebPage(Tool):
+    name = "open_web_page"
+    summary = "Open a web address in NOVA's browser window (Chrome or Edge)."
+
+    class Args(BaseModel):
+        url: str = Field(..., min_length=3, max_length=2000)
+
+    def describe(self, a):
+        return f"Open the web page {a.url}"
+
+    async def assess(self, a, ctx):
+        from nova.browser.controller import normalise_url
+
+        try:
+            normalise_url(a.url)
+        except AutomationError as e:
+            return _deny(self.describe(a), str(e))
+        return Assessment(risk=Risk.SAFE, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        page = await ctx.web(ctx.browser.open, a.url)
+        return ToolResult(ok=True, verified=bool(page.url),
+                          message=f"Opened '{page.title}' at {page.url}.", data={"url": page.url})
+
+
+class ReadWebPage(Tool):
+    name = "read_web_page"
+    summary = "Read the visible text of the page open in NOVA's browser window."
+
+    class Args(BaseModel):
+        pass
+
+    def describe(self, a):
+        return "Read the web page"
+
+    async def run(self, a, ctx):
+        page = await ctx.web(ctx.browser.read, ctx.settings.agent.observation_char_budget)
+        return ToolResult(ok=True, message=f"Page '{page.title}' ({page.url}):\n{page.text}")
+
+
+# ---------------------------------------------------------------- control
+class Finish(Tool):
+    name = "finish"
+    summary = "End the task. status: done, failed, or need_user (needs the user's help)."
+
+    class Args(BaseModel):
+        status: Literal["done", "failed", "need_user"]
+        summary: str = Field(..., min_length=1, max_length=2000)
+
+    def describe(self, a):
+        return f"Finish ({a.status})"
+
+    async def run(self, a, ctx):  # handled by the engine
+        return ToolResult(ok=True, message=a.summary)
+
+
+def default_registry() -> ToolRegistry:
+    return ToolRegistry([
+        LaunchApp(), ListWindows(), FocusWindow(), CloseWindow(), TypeText(), PressKeys(),
+        ListControls(), ClickControl(), ClickAt(), Scroll(), ReadWindow(), TakeScreenshot(),
+        SaveFile(), OpenWebPage(), ReadWebPage(), Finish(),
+    ])
+
+
+__all__ = ["APPS", "default_registry"]

@@ -1,0 +1,360 @@
+"""Agent orchestration: plan -> (choose action -> validate -> approve -> execute -> observe)* -> report."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from nova.agent.prompts import (
+    ACTOR_SYSTEM,
+    PLAN_SCHEMA,
+    PLANNER_SYSTEM,
+    actor_user_message,
+)
+from nova.ai.base import AIError, ChatMessage, ModelMissing, ProviderUnavailable
+from nova.ai.manager import ModelManager
+from nova.browser.controller import BrowserController
+from nova.computer.base import AutomationError, Cancelled, ComputerBackend
+from nova.computer.runner import ThreadRunner
+from nova.config import AppSettings
+from nova.security.approvals import ApprovalBroker
+from nova.security.paths import FolderGuard, PathRejected
+from nova.services.db import Database, utcnow
+from nova.services.events import EventBus
+from nova.tools.base import Risk, ToolContext, ToolRegistry, ToolResult
+from nova.tools.builtin import Finish
+
+TERMINAL = {"completed", "failed", "needs_user", "cancelled", "timeout", "error"}
+
+
+@dataclass
+class RunningTask:
+    id: str
+    instruction: str
+    cancel: threading.Event = field(default_factory=threading.Event)
+    task: asyncio.Task | None = None
+    status: str = "queued"
+
+
+class TaskStop(Exception):
+    def __init__(self, status: str, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class AgentEngine:
+    def __init__(self, *, db: Database, bus: EventBus, approvals: ApprovalBroker,
+                 models: ModelManager, registry: ToolRegistry, computer: ComputerBackend,
+                 browser: BrowserController, settings: AppSettings, data_dir: Path):
+        self.db, self.bus, self.approvals, self.models = db, bus, approvals, models
+        self.registry, self.computer, self.browser = registry, computer, browser
+        self.settings, self.data_dir = settings, data_dir
+        self.automation = ThreadRunner("nova-automation", init_com=True)
+        self.browser_runner = ThreadRunner("nova-browser")
+        self.current: RunningTask | None = None
+        self.stats: list[dict] = []  # per model call timings (performance testing)
+
+    # ------------------------------------------------------------------ public API
+    def start(self, instruction: str) -> RunningTask:
+        if self.current and self.current.status not in TERMINAL:
+            raise RuntimeError("Another task is running. Stop it first.")
+        rt = RunningTask(id=str(uuid.uuid4()), instruction=instruction.strip())
+        self.db.create_task(rt.id, rt.instruction)
+        self.current = rt
+        rt.task = asyncio.create_task(self._run(rt), name=f"task-{rt.id}")
+        return rt
+
+    async def stop(self, task_id: str | None = None) -> bool:
+        rt = self.current
+        if rt is None or rt.status in TERMINAL or (task_id and rt.id != task_id):
+            return False
+        rt.cancel.set()
+        self.approvals.cancel_task(rt.id)
+        if rt.task and not rt.task.done():
+            rt.task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(rt.task), timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        return True
+
+    async def shutdown(self) -> None:
+        await self.stop()
+        try:
+            await self.browser_runner.run(self.browser.close, timeout_s=10)
+        except Exception:  # noqa: BLE001
+            pass
+        self.automation.shutdown()
+        self.browser_runner.shutdown()
+
+    # ------------------------------------------------------------------ internals
+    async def _status(self, rt: RunningTask, status: str, **extra) -> None:
+        rt.status = status
+        self.db.update_task(rt.id, status=status, **extra)
+        await self.bus.publish("task.status", {"task_id": rt.id, "status": status,
+                                               **{k: v for k, v in extra.items() if k != "finished_at"}})
+
+    def _ctx(self, rt: RunningTask) -> ToolContext:
+        return ToolContext(task_id=rt.id, computer=self.computer, automation=self.automation,
+                           browser=self.browser, browser_runner=self.browser_runner,
+                           settings=self.settings, folders=FolderGuard(self.db.list_folders()),
+                           data_dir=self.data_dir, cancel=rt.cancel)
+
+    async def _run(self, rt: RunningTask) -> None:
+        summary, status, error = "", "error", None
+        try:
+            async with asyncio.timeout(self.settings.agent.task_timeout_s):
+                status, summary = await self._loop(rt)
+        except TaskStop as e:
+            status, error = e.status, str(e)
+        except (asyncio.CancelledError, Cancelled):
+            status, error = "cancelled", "Stopped by the user."
+        except TimeoutError:
+            status, error = "timeout", (f"The task took longer than "
+                                        f"{self.settings.agent.task_timeout_s:.0f} seconds.")
+        except ModelMissing as e:
+            status, error = "error", f"{e} Download it in Settings > AI model."
+        except ProviderUnavailable as e:
+            status, error = "error", str(e)
+        except AIError as e:
+            status, error = "error", str(e)
+        except Exception as e:  # noqa: BLE001 - never crash the backend because of one task
+            status, error = "error", f"Unexpected error: {e}"
+        finally:
+            await self.bus.publish("agent.control", {"active": False})
+        report = summary or error or ""
+        self.db.update_task(rt.id, status=status, summary=report, error=error, finished_at=utcnow())
+        rt.status = status
+        self.db.audit("task.finished", {"status": status, "summary": report[:500]}, rt.id)
+        await self.bus.publish("task.finished", {"task_id": rt.id, "status": status,
+                                                 "summary": report, "error": error})
+
+    async def _chat(self, messages: list[ChatMessage], schema: dict, *, plan: bool) -> dict:
+        ms = self.settings.model
+        t0 = time.monotonic()
+        res = await self.models.provider.chat_json(
+            ms.reasoning_model, messages, schema,
+            temperature=ms.temperature_plan if plan else ms.temperature_step,
+            num_ctx=ms.num_ctx, think=ms.think_for_planning and plan,
+            keep_alive=self.models.keep_alive, num_thread=ms.num_thread)
+        self.stats.append({"kind": "plan" if plan else "step", "wall_s": time.monotonic() - t0,
+                           "prompt_tokens": res.prompt_tokens, "output_tokens": res.output_tokens,
+                           "load_s": res.load_seconds})
+        try:
+            data = json.loads(res.content)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Reply was not valid JSON: {e}") from e
+        if not isinstance(data, dict):
+            raise ValueError("Reply must be a JSON object.")
+        return data
+
+    async def _plan(self, rt: RunningTask) -> dict:
+        folders = self.db.list_folders()
+        sys = PLANNER_SYSTEM.format(tools=self.registry.prompt_listing(),
+                                    folders=", ".join(folders) or "(none)")
+        messages = [ChatMessage(role="system", content=sys),
+                    ChatMessage(role="user", content=rt.instruction)]
+        last_err = ""
+        for _ in range(self.settings.agent.max_invalid_model_replies):
+            try:
+                data = await self._chat(messages, PLAN_SCHEMA, plan=True)
+                steps = [str(s).strip() for s in data.get("steps", []) if str(s).strip()][:12]
+                return {"goal": str(data.get("goal", rt.instruction)), "steps": steps,
+                        "clarification": str(data.get("clarification", "") or "").strip()}
+            except ValueError as e:
+                last_err = str(e)
+                messages.append(ChatMessage(role="user", content=f"Invalid reply: {e}. Reply only "
+                                                                 "with the JSON object."))
+        raise TaskStop("error", f"The AI model could not produce a valid plan ({last_err}).")
+
+    async def _observe(self, ctx: ToolContext) -> str:
+        budget = self.settings.agent.observation_char_budget
+        lines: list[str] = []
+        try:
+            fg = await ctx.auto(self.computer.apps.foreground, timeout_s=10)
+            wins = await ctx.auto(self.computer.apps.list_windows, timeout_s=10)
+            lines.append(f"Window in front: '{fg.title}'" if fg else "Window in front: (none)")
+            others = [w.title for w in wins if not fg or w.handle != fg.handle][:10]
+            lines.append("Other open windows: " + ("; ".join(f"'{t}'" for t in others) or "(none)"))
+            if fg:
+                try:
+                    txt = await ctx.auto(self.computer.reader.window_text, fg.handle,
+                                         budget // 2, timeout_s=10)
+                    if txt:
+                        lines.append(f"Text in front window:\n{txt}")
+                except AutomationError:
+                    lines.append("Text in front window: (could not read)")
+        except AutomationError as e:
+            lines.append(f"Could not observe the screen: {e}")
+        return "\n".join(lines)[:budget]
+
+    async def _screenshot(self, ctx: ToolContext) -> str | None:
+        s = self.settings.screen
+        if s.keep_screenshots == 0:
+            return None
+        try:
+            shot = await ctx.auto(self.computer.screen.capture, s.screenshot_max_width,
+                                  s.screenshot_jpeg_quality, timeout_s=10)
+        except Exception:  # noqa: BLE001 - screenshots are best effort
+            return None
+        folder = self.data_dir / "screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{ctx.task_id}-{uuid.uuid4().hex[:8]}.jpg"
+        path.write_bytes(shot.jpeg)
+        self._prune_screenshots(folder, s.keep_screenshots)
+        return str(path)
+
+    @staticmethod
+    def _prune_screenshots(folder: Path, keep: int) -> None:
+        files = sorted(folder.glob("*.jpg"), key=lambda p: p.stat().st_mtime)
+        for p in files[:-keep] if len(files) > keep else []:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    async def _next_action(self, rt, plan, history, observation, note):
+        folders = self.db.list_folders()
+        sys = ACTOR_SYSTEM.format(tools=self.registry.prompt_listing())
+        user = actor_user_message(rt.instruction, plan["steps"],
+                                  history[-self.settings.agent.history_steps_in_prompt:],
+                                  observation, folders, note)
+        messages = [ChatMessage(role="system", content=sys), ChatMessage(role="user", content=user)]
+        schema = self.registry.action_schema()
+        last_err = ""
+        for _ in range(self.settings.agent.max_invalid_model_replies):
+            try:
+                data = await self._chat(messages, schema, plan=False)
+                action = data.get("action") or {}
+                if not isinstance(action, dict):
+                    raise ValueError("'action' must be an object with 'tool' and 'args'.")
+                tool, args = self.registry.parse(str(action.get("tool", "")), action.get("args"))
+                return tool, args, str(data.get("thought", ""))[:500], str(data.get("expect", ""))[:300]
+            except ValueError as e:
+                last_err = str(e)
+                await self.bus.publish("agent.invalid_reply", {"task_id": rt.id, "error": last_err})
+                self.db.audit("model.invalid_reply", {"error": last_err}, rt.id)
+                messages.append(ChatMessage(role="assistant", content="(invalid)"))
+                messages.append(ChatMessage(role="user", content=f"That reply was invalid: {e}. "
+                                                                 "Reply with one valid JSON action."))
+        raise TaskStop("error", f"The AI model kept giving invalid actions ({last_err}).")
+
+    async def _loop(self, rt: RunningTask) -> tuple[str, str]:
+        ag = self.settings.agent
+        await self._status(rt, "planning")
+        await self.models.ensure_ready()
+        await self.models.prepare_exclusive(self.settings.model.reasoning_model)
+        plan = await self._plan(rt)
+        self.db.update_task(rt.id, plan=plan)
+        await self.bus.publish("task.plan", {"task_id": rt.id, **plan})
+        if not plan["steps"] and plan["clarification"]:
+            return "needs_user", plan["clarification"]
+
+        await self._status(rt, "running")
+        ctx = self._ctx(rt)
+        history: list[str] = []
+        failures = 0
+        last_signature, repeats = None, 0
+        note = None
+        for index in range(1, ag.max_actions + 1):
+            if rt.cancel.is_set():
+                raise Cancelled()
+            observation = await self._observe(ctx)
+            tool, args, thought, expect = await self._next_action(rt, plan, history, observation, note)
+            note = None
+            if isinstance(tool, Finish):
+                status = {"done": "completed", "failed": "failed", "need_user": "needs_user"}[args.status]
+                return status, args.summary
+
+            signature = (tool.name, args.model_dump_json())
+            repeats = repeats + 1 if signature == last_signature else 0
+            last_signature = signature
+            if repeats >= 2:
+                note = ("You have chosen the same action three times. Choose something different, "
+                        "or finish.")
+
+            try:
+                assessment = await tool.assess(args, ctx)
+            except PathRejected as e:
+                from nova.tools.base import Assessment
+                assessment = Assessment(risk=Risk.DENY, description=tool.describe(args),
+                                        deny_reason=str(e))
+            self.db.audit("tool.proposed", {"tool": tool.name, "args": args.model_dump(),
+                                            "risk": assessment.risk.value,
+                                            "description": assessment.description}, rt.id)
+            step_id = self.db.add_step(rt.id, index, tool.name, args.model_dump(), thought)
+            step_evt = {"task_id": rt.id, "step_id": step_id, "index": index, "tool": tool.name,
+                        "args": args.model_dump(), "description": assessment.description,
+                        "thought": thought, "expect": expect}
+
+            if assessment.risk == Risk.DENY:
+                msg = f"Blocked: {assessment.deny_reason}"
+                self.db.finish_step(step_id, "blocked", msg)
+                await self.bus.publish("step.finished", {**step_evt, "status": "blocked", "result": msg})
+                history.append(f"#{index} {tool.name} {args.model_dump_json()} -> BLOCKED: "
+                               f"{assessment.deny_reason}")
+                failures += 1
+                if failures >= ag.max_consecutive_failures:
+                    raise TaskStop("failed", f"Stopped after {failures} failed or blocked actions. "
+                                             f"Last: {msg}")
+                continue
+
+            if assessment.risk == Risk.CONFIRM:
+                self.db.finish_step(step_id, "awaiting_approval", None)
+                await self.bus.publish("step.started", {**step_evt, "status": "awaiting_approval"})
+                await self._status(rt, "awaiting_approval")
+                decision = await self.approvals.request(rt.id, tool.name, args.model_dump(),
+                                                        assessment.description, thought)
+                self.db.audit("approval." + decision, {"tool": tool.name,
+                                                       "description": assessment.description}, rt.id)
+                if decision == "cancelled" or rt.cancel.is_set():
+                    raise Cancelled()
+                await self._status(rt, "running")
+                if decision != "approved":
+                    msg = "The user did not approve this action." if decision == "denied" else \
+                        "No answer from the user in time."
+                    self.db.finish_step(step_id, "denied", msg)
+                    await self.bus.publish("step.finished", {**step_evt, "status": "denied", "result": msg})
+                    history.append(f"#{index} {tool.name} {args.model_dump_json()} -> DENIED BY USER")
+                    note = "The user denied the last action. Do not try it again. Finish if needed."
+                    continue
+
+            await self.bus.publish("step.started", {**step_evt, "status": "running"})
+            await self.bus.publish("agent.control", {"active": True, "description": assessment.description})
+            try:
+                result = await tool.run(args, ctx)
+            except Cancelled:
+                raise
+            except (AutomationError, PathRejected) as e:
+                result = ToolResult(ok=False, message=str(e))
+            except Exception as e:  # noqa: BLE001
+                result = ToolResult(ok=False, message=f"Unexpected error in {tool.name}: {e}")
+            finally:
+                await self.bus.publish("agent.control", {"active": False})
+            if rt.cancel.is_set():
+                raise Cancelled()
+
+            shot = result.data.get("screenshot") or await self._screenshot(ctx)
+            status = "done" if result.ok else "failed"
+            self.db.finish_step(step_id, status, result.message, shot)
+            self.db.audit("tool.result", {"tool": tool.name, "ok": result.ok,
+                                          "verified": result.verified,
+                                          "message": result.message[:500]}, rt.id)
+            await self.bus.publish("step.finished", {**step_evt, "status": status,
+                                                     "result": result.message,
+                                                     "verified": result.verified,
+                                                     "screenshot": shot})
+            check = "" if result.verified is None else (" (verified)" if result.verified else
+                                                         " (NOT verified)")
+            history.append(f"#{index} {tool.name} {args.model_dump_json()} -> "
+                           f"{'OK' if result.ok else 'FAILED'}{check}: {result.message[:600]}")
+            failures = 0 if result.ok else failures + 1
+            if failures >= ag.max_consecutive_failures:
+                raise TaskStop("failed", f"Stopped after {failures} failed actions in a row. "
+                                         f"Last error: {result.message}")
+        raise TaskStop("failed", f"Reached the limit of {ag.max_actions} actions without finishing.")

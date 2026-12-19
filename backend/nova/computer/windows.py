@@ -1,0 +1,375 @@
+"""Windows implementation: UI Automation via pywinauto, input via SendInput, screenshots via mss.
+
+NOT TESTED in the Linux development container. It is exercised by the Windows CI
+job and the manual acceptance tests in docs/TESTING.md. Every method runs on the
+single automation thread (see runner.py), which initialises COM.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from nova.computer.apps import APPS, clean_title
+from nova.computer.base import (
+    AutomationError,
+    Cancelled,
+    ComputerBackend,
+    Rect,
+    Screenshot,
+    UIElement,
+    WindowInfo,
+    is_file_dialog,
+)
+
+# Keys the model may use, mapped to pywinauto send_keys syntax.
+_MODIFIERS = {"ctrl": "^", "control": "^", "shift": "+", "alt": "%"}
+_NAMED = {
+    "enter": "{ENTER}", "return": "{ENTER}", "tab": "{TAB}", "esc": "{ESC}", "escape": "{ESC}",
+    "backspace": "{BACKSPACE}", "delete": "{DELETE}", "del": "{DELETE}", "home": "{HOME}",
+    "end": "{END}", "pageup": "{PGUP}", "pagedown": "{PGDN}", "up": "{UP}", "down": "{DOWN}",
+    "left": "{LEFT}", "right": "{RIGHT}", "space": "{SPACE}", "win": "{VK_LWIN}",
+    **{f"f{i}": f"{{F{i}}}" for i in range(1, 13)},
+}
+_SEND_KEYS_SPECIAL = re.compile(r"([{}+^%~()\[\]])")
+
+
+def _escape_text(text: str) -> str:
+    return _SEND_KEYS_SPECIAL.sub(r"{\1}", text)
+
+
+def keys_to_send_keys(keys: list[str]) -> str:
+    mods, main = "", []
+    for k in keys:
+        kl = k.strip().lower()
+        if kl in _MODIFIERS:
+            mods += _MODIFIERS[kl]
+        elif kl in _NAMED:
+            main.append(_NAMED[kl])
+        elif len(kl) == 1:
+            main.append(_escape_text(kl))
+        else:
+            raise AutomationError(f"Unknown key '{k}'.")
+    if "{VK_LWIN}" in main:
+        # The Windows key is sent as down/up around the other keys.
+        rest = "".join(m for m in main if m != "{VK_LWIN}")
+        return "{VK_LWIN down}" + mods + rest + "{VK_LWIN up}"
+    if not main:
+        raise AutomationError("A shortcut needs at least one non-modifier key.")
+    return mods + ("(" + "".join(main) + ")" if mods and len(main) > 1 else "".join(main))
+
+
+def _set_dpi_aware() -> None:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
+    except Exception:  # noqa: BLE001
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _app_path(exe: str) -> str | None:
+    """Resolve an executable through the registry 'App Paths' key, then PATH."""
+    import winreg
+
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}") as k:
+                val, _ = winreg.QueryValueEx(k, None)
+                if val and Path(val.strip('"')).exists():
+                    return val.strip('"')
+        except OSError:
+            continue
+    return shutil.which(exe)
+
+
+class WindowsComputer:
+    def __init__(self):
+        _set_dpi_aware()
+        from pywinauto import Desktop  # imported lazily: Windows only
+
+        self._desktop = Desktop(backend="uia")
+        self._win32 = Desktop(backend="win32")
+
+    # ---- helpers ----
+    def _wrapper(self, handle: int):
+        try:
+            return self._desktop.window(handle=handle).wrapper_object()
+        except Exception as e:
+            raise AutomationError(f"Window {handle} is no longer available.") from e
+
+    def _info(self, w, fg: int | None) -> WindowInfo:
+        ei = w.element_info
+        proc = ""
+        try:
+            import psutil
+
+            proc = psutil.Process(ei.process_id).name()
+        except Exception:  # noqa: BLE001
+            pass
+        return WindowInfo(handle=ei.handle or 0, title=ei.name or "", process=proc,
+                          class_name=ei.class_name or "", focused=(ei.handle == fg))
+
+    @staticmethod
+    def _fg_handle() -> int | None:
+        h = ctypes.windll.user32.GetForegroundWindow()
+        return int(h) if h else None
+
+    # ---- AppController ----
+    def list_windows(self) -> list[WindowInfo]:
+        fg = self._fg_handle()
+        out = []
+        for w in self._desktop.windows(visible_only=True):
+            ei = w.element_info
+            if not ei.name or not ei.handle:
+                continue
+            out.append(self._info(w, fg))
+        return out
+
+    def foreground(self) -> WindowInfo | None:
+        fg = self._fg_handle()
+        if not fg:
+            return None
+        try:
+            return self._info(self._desktop.window(handle=fg).wrapper_object(), fg)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def launch(self, app: str, timeout_s: float) -> WindowInfo:
+        spec = APPS[app]
+        before = {w.handle for w in self.list_windows()}
+        exe = next((p for p in (_app_path(e) for e in spec.executables) if p), None)
+        if exe is None:
+            raise AutomationError(f"{spec.display} does not seem to be installed.")
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([exe], close_fds=True, creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + timeout_s
+        candidate = None
+        while time.monotonic() < deadline:
+            for w in self.list_windows():
+                if spec.matches(w.title, w.class_name):
+                    if w.handle not in before:
+                        candidate = w
+                        break
+                    candidate = candidate or w  # app was already open (single-instance apps)
+            if candidate and candidate.handle not in before:
+                break
+            time.sleep(0.3)
+        if candidate is None:
+            raise AutomationError(f"{spec.display} did not open a window within {timeout_s:.0f} s.")
+        return self.focus_handle(candidate.handle)
+
+    def focus_handle(self, handle: int) -> WindowInfo:
+        w = self._wrapper(handle)
+        try:
+            if w.is_minimized():
+                w.restore()
+            w.set_focus()
+        except Exception as e:
+            raise AutomationError(f"Could not bring '{w.element_info.name}' to the front: {e}") from e
+        time.sleep(0.2)
+        return self._info(w, self._fg_handle())
+
+    def focus(self, title_contains: str) -> WindowInfo:
+        needle = title_contains.lower()
+        for w in self.list_windows():
+            if needle in clean_title(w.title).lower():
+                return self.focus_handle(w.handle)
+        raise AutomationError(f"No open window title contains '{title_contains}'.")
+
+    def close(self, handle: int) -> None:
+        self._wrapper(handle).close()
+
+    # ---- InputController ----
+    def type_text(self, text: str, cancel: threading.Event) -> None:
+        from pywinauto.keyboard import send_keys
+
+        # Chunked so Stop takes effect within one chunk.
+        for i in range(0, len(text), 20):
+            if cancel.is_set():
+                raise Cancelled()
+            chunk = _escape_text(text[i:i + 20]).replace("\n", "{ENTER}").replace("\t", "{TAB}")
+            send_keys(chunk, with_spaces=True, pause=0.01)
+
+    def press_keys(self, keys: list[str]) -> None:
+        from pywinauto.keyboard import send_keys
+
+        send_keys(keys_to_send_keys(keys), pause=0.03)
+
+    def click_at(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+        from pywinauto import mouse
+
+        (mouse.double_click if double else mouse.click)(button=button, coords=(x, y))
+
+    def scroll(self, clicks: int, x: int | None = None, y: int | None = None) -> None:
+        from pywinauto import mouse
+
+        if x is None or y is None:
+            import ctypes.wintypes
+
+            pt = ctypes.wintypes.POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+            x, y = pt.x, pt.y
+        mouse.scroll(coords=(x, y), wheel_dist=clicks)
+
+    # ---- ScreenReader ----
+    def window_text(self, handle: int, char_budget: int) -> str:
+        w = self._wrapper(handle)
+        parts: list[str] = []
+        used = 0
+        try:
+            descendants = w.descendants()
+        except Exception as e:
+            raise AutomationError(f"Could not read the window: {e}") from e
+        for el in descendants:
+            ct = el.element_info.control_type
+            if ct not in ("Edit", "Document", "Text", "Hyperlink", "ListItem", "Button"):
+                continue
+            txt = ""
+            if ct in ("Edit", "Document"):
+                try:
+                    txt = el.iface_value.CurrentValue
+                except Exception:  # noqa: BLE001
+                    try:
+                        txt = el.window_text()
+                    except Exception:  # noqa: BLE001
+                        txt = ""
+            else:
+                txt = el.element_info.name or ""
+            txt = (txt or "").strip()
+            if not txt:
+                continue
+            line = f"[{ct}] {txt}"
+            parts.append(line)
+            used += len(line) + 1
+            if used >= char_budget:
+                break
+        return "\n".join(parts)[:char_budget]
+
+    def list_elements(self, handle: int, limit: int) -> list[UIElement]:
+        w = self._wrapper(handle)
+        out: list[UIElement] = []
+        for el in w.descendants():
+            ei = el.element_info
+            if ei.control_type not in ("Button", "Edit", "MenuItem", "TabItem", "Hyperlink",
+                                       "CheckBox", "RadioButton", "ComboBox", "ListItem"):
+                continue
+            if not ei.name:
+                continue
+            r = ei.rectangle
+            out.append(UIElement(name=ei.name, control_type=ei.control_type,
+                                 automation_id=ei.automation_id or "",
+                                 rect=Rect(left=r.left, top=r.top, right=r.right, bottom=r.bottom),
+                                 enabled=bool(ei.enabled)))
+            if len(out) >= limit:
+                break
+        return out
+
+    def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement:
+        w = self._wrapper(handle)
+        crit = {"title": name}
+        if control_type:
+            crit["control_type"] = control_type
+        matches = w.descendants(**crit)
+        if not matches:
+            matches = [d for d in w.descendants(control_type=control_type) if
+                       (d.element_info.name or "").lower() == name.lower()] if control_type else []
+        if not matches:
+            raise AutomationError(f"No '{name}' control found in '{w.element_info.name}'.")
+        el = matches[0]
+        try:
+            el.invoke()
+        except Exception:  # noqa: BLE001
+            el.click_input()
+        ei = el.element_info
+        r = ei.rectangle
+        return UIElement(name=ei.name, control_type=ei.control_type,
+                         rect=Rect(left=r.left, top=r.top, right=r.right, bottom=r.bottom))
+
+    def set_edit_text(self, handle: int, name: str | None, text: str) -> None:
+        w = self._wrapper(handle)
+        edits = w.descendants(control_type="Edit")
+        if name:
+            edits = [e for e in edits if (e.element_info.name or "").lower().startswith(name.lower())]
+        if not edits:
+            raise AutomationError("No text box found.")
+        edits[0].set_edit_text(text)
+
+    # ---- ScreenCapture ----
+    def capture(self, max_width: int, jpeg_quality: int) -> Screenshot:
+        import mss
+        from PIL import Image
+
+        with mss.mss() as sct:
+            mon = sct.monitors[1]  # primary monitor
+            raw = sct.grab(mon)
+            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        ow, oh = img.size
+        if ow > max_width:
+            img = img.resize((max_width, int(oh * max_width / ow)))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=jpeg_quality)
+        return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
+                          original_width=ow, original_height=oh)
+
+    # ---- FileDialogs ----
+    def _find_dialog(self, timeout_s: float):
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            fg = self.foreground()
+            if is_file_dialog(fg):
+                return fg
+            # Windows 11 Notepad hosts the dialog as a child; look for it by class too.
+            for w in self.list_windows():
+                if is_file_dialog(w):
+                    return w
+            time.sleep(0.2)
+        return None
+
+    def save_active_document(self, path: str, timeout_s: float) -> str:
+        from pywinauto.keyboard import send_keys
+
+        fg = self.foreground()
+        if fg is None:
+            raise AutomationError("No window is focused.")
+        dialog = fg if is_file_dialog(fg) else None
+        if dialog is None:
+            send_keys("^s")
+            dialog = self._find_dialog(min(timeout_s, 5.0))
+        if dialog is None:
+            raise AutomationError(
+                "No Save dialog appeared. The document may already be saved under another name.")
+        dlg = self._wrapper(dialog.handle)
+        edits = [e for e in dlg.descendants(control_type="Edit")
+                 if (e.element_info.name or "").lower().startswith("file name")]
+        if not edits:
+            raise AutomationError("Could not find the File name box in the Save dialog.")
+        edits[0].set_edit_text(path)
+        send_keys("{ENTER}")
+        # If Windows asks to replace an existing file, our policy already got the user's
+        # approval for overwriting, so confirm with Yes.
+        time.sleep(0.5)
+        for w in self.list_windows():
+            if w.class_name == "#32770" and "confirm save as" in w.title.lower():
+                self._wrapper(w.handle).child_window(title="Yes", control_type="Button").invoke()
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if os.path.exists(path):
+                return path
+            time.sleep(0.2)
+        raise AutomationError(f"The file was not saved to {path}.")
+
+
+def windows_backend() -> ComputerBackend:
+    wc = WindowsComputer()
+    return ComputerBackend(apps=wc, input=wc, reader=wc, screen=wc, dialogs=wc, name="windows")

@@ -1,0 +1,279 @@
+"""End-to-end agent runs: scripted model + simulated computer.
+
+These cover the MVP acceptance tasks and the failure cases from the spec. The real
+model and real Windows versions of the same tasks are in docs/TESTING.md.
+"""
+
+import asyncio
+
+import pytest
+
+from nova.ai.base import AIError
+from tests.conftest import ScriptedProvider, act, finish, plan
+
+
+async def run_to_end(svc, instruction, approve=None, timeout=10):
+    rt = svc.engine.start(instruction)
+    if approve is not None:
+        async def approver():
+            while rt.status not in ("completed", "failed", "needs_user", "cancelled", "timeout", "error"):
+                for req in svc.approvals.pending():
+                    svc.approvals.resolve(req.id, approve)
+                await asyncio.sleep(0.01)
+        helper = asyncio.create_task(approver())
+    await asyncio.wait_for(rt.task, timeout)
+    if approve is not None:
+        helper.cancel()
+    return svc.db.get_task(rt.id)
+
+
+async def test_open_notepad_type_and_save(make_services, approved):
+    target = approved / "hello.txt"
+    svc, fc, prov = make_services([
+        plan("Open Notepad", "Type the sentence", "Save the file"),
+        act("launch_app", app="notepad"),
+        act("type_text", text="Hello from NOVA."),
+        act("save_file", path=str(target)),
+        finish("Saved hello.txt."),
+    ])
+    t = await run_to_end(svc, f"Open Notepad, type 'Hello from NOVA.' and save it as {target}")
+    assert t.status == "completed", t.error
+    assert target.read_text() == "Hello from NOVA."
+    assert [s.tool for s in t.steps] == ["launch_app", "type_text", "save_file"]
+    assert all(s.status == "done" for s in t.steps)
+    assert all(s.screenshot for s in t.steps)  # observed after every action
+    # The model was shown the previous result before choosing each next action.
+    last_prompt = prov.calls[-1]["messages"][-1].content
+    assert "save_file" in last_prompt and "OK (verified)" in last_prompt
+
+
+async def test_open_calculator_and_compute(make_services):
+    svc, fc, _ = make_services([
+        plan("Open Calculator", "Compute 2+3"),
+        act("launch_app", app="calculator"),
+        act("click_control", name="Two"), act("click_control", name="Plus"),
+        act("click_control", name="Three"), act("click_control", name="Equals"),
+        act("read_window"),
+        finish("2 + 3 = 5"),
+    ])
+    t = await run_to_end(svc, "Open calculator and add 2 and 3")
+    assert t.status == "completed" and t.summary == "2 + 3 = 5"
+    assert "Display is 5" in t.steps[-1].result
+
+
+async def test_launch_chrome(make_services):
+    svc, fc, _ = make_services([plan("Open Chrome"), act("launch_app", app="chrome"),
+                                finish("Chrome is open.")])
+    t = await run_to_end(svc, "Launch Chrome")
+    assert t.status == "completed" and any("Chrome" in w.title for w in fc.windows)
+
+
+async def test_navigate_and_read_page(make_services):
+    svc, _, _ = make_services([
+        plan("Open example.com", "Read it"),
+        act("open_web_page", url="example.com"),
+        act("read_web_page"),
+        finish("The page says: This domain is for use in examples."),
+    ])
+    t = await run_to_end(svc, "Go to example.com and tell me what it says")
+    assert t.status == "completed"
+    assert "for use in examples" in t.steps[1].result
+
+
+async def test_multi_step_workflow(make_services, approved):
+    target = approved / "notes.txt"
+    svc, fc, _ = make_services([
+        plan("Read example.com", "Open Notepad", "Write what it says", "Save"),
+        act("open_web_page", url="https://example.com"),
+        act("read_web_page"),
+        act("launch_app", app="notepad"),
+        act("type_text", text="Example Domain: for use in examples."),
+        act("save_file", path=str(target)),
+        finish("Saved a note about example.com."),
+    ])
+    t = await run_to_end(svc, f"Summarise example.com into {target}")
+    assert t.status == "completed" and "examples" in target.read_text()
+
+
+async def test_clarification_returns_needs_user(make_services):
+    svc, _, _ = make_services([plan(clarification="Which file do you mean?")])
+    t = await run_to_end(svc, "Fix it")
+    assert t.status == "needs_user" and "Which file" in t.summary
+
+
+# ----------------------------------------------------------------- approvals
+async def test_confirm_action_runs_after_approval(make_services):
+    svc, fc, _ = make_services([plan("Click"), act("click_at", x=5, y=6), finish()])
+    t = await run_to_end(svc, "click", approve=True)
+    assert t.status == "completed" and "click 5,6 left" in fc.log
+
+
+async def test_denied_action_does_not_run(make_services):
+    svc, fc, prov = make_services([plan("Click"), act("click_at", x=5, y=6),
+                                   finish("User said no.", status="failed")])
+    t = await run_to_end(svc, "click", approve=False)
+    assert t.status == "failed" and not any(e.startswith("click ") for e in fc.log)
+    assert t.steps[0].status == "denied"
+    assert "DENIED BY USER" in prov.calls[-1]["messages"][-1].content
+
+
+# ----------------------------------------------------------------- failures
+async def test_ollama_unavailable(make_services):
+    svc, _, _ = make_services(provider=ScriptedProvider([], running=False))
+    t = await run_to_end(svc, "Open Notepad")
+    assert t.status == "error" and "not running" in t.error
+
+
+async def test_model_missing(make_services):
+    svc, _, _ = make_services(provider=ScriptedProvider([], models=()))
+    t = await run_to_end(svc, "Open Notepad")
+    assert t.status == "error" and "not downloaded" in t.error and "Settings" in t.error
+
+
+async def test_invalid_tool_call_is_recovered(make_services):
+    svc, fc, prov = make_services([
+        plan("Open Notepad"),
+        "this is not json",
+        act("run_shell", cmd="del C:\\"),
+        act("launch_app", app="notepad"),
+        finish(),
+    ])
+    t = await run_to_end(svc, "Open Notepad")
+    assert t.status == "completed" and fc.log == ["launch notepad"]
+    feedback = prov.calls[2]["messages"][-1].content
+    assert "invalid" in feedback.lower()
+
+
+async def test_repeated_invalid_replies_fail_cleanly(make_services):
+    svc, _, _ = make_services([plan("x"), "nope", "nope", "nope"])
+    t = await run_to_end(svc, "x")
+    assert t.status == "error" and "invalid" in t.error
+
+
+async def test_permission_denied_path_is_blocked(make_services, tmp_path):
+    outside = tmp_path / "outside.txt"
+    svc, fc, _ = make_services([
+        plan("Open Notepad", "Save"),
+        act("launch_app", app="notepad"), act("type_text", text="x"),
+        act("save_file", path=str(outside)),
+        finish("I am not allowed to save there.", status="need_user"),
+    ])
+    t = await run_to_end(svc, "save outside")
+    assert t.status == "needs_user" and not outside.exists()
+    assert t.steps[-1].status == "blocked" and "outside" in t.steps[-1].result
+
+
+async def test_disallowed_app_blocked(make_services):
+    svc, fc, _ = make_services([plan("Open cmd"), act("launch_app", app="cmd"),
+                                act("launch_app", app="powershell"), act("launch_app", app="regedit")])
+    t = await run_to_end(svc, "open a terminal")
+    assert t.status == "failed" and fc.log == []
+    assert "3 failed or blocked" in t.error
+
+
+async def test_app_not_responding(make_services):
+    svc, fc, _ = make_services([
+        plan("type"), act("launch_app", app="notepad"),
+        act("type_text", text="a"), act("type_text", text="b"), act("type_text", text="c"),
+    ], fake_kw={"unresponsive_apps": {"notepad"}})
+    t = await run_to_end(svc, "type")
+    assert t.status == "failed" and "not responding" in t.error
+
+
+async def test_app_fails_to_launch(make_services):
+    svc, _, _ = make_services([plan("open"), act("launch_app", app="chrome"),
+                               finish("Chrome would not open.", status="failed")],
+                              fake_kw={"launch_fails": {"chrome"}})
+    t = await run_to_end(svc, "open chrome")
+    assert t.status == "failed" and "did not open" in t.steps[0].result
+
+
+async def test_max_actions_limit(make_services):
+    svc, _, _ = make_services([plan("loop")] + [act("list_windows")] * 5)
+    svc.settings.agent.max_actions = 4
+    t = await run_to_end(svc, "loop")
+    assert t.status == "failed" and "limit of 4 actions" in t.error and len(t.steps) == 4
+
+
+async def test_task_timeout(make_services):
+    prov = ScriptedProvider([plan("x")] + [act("list_windows")] * 50, delay=0.05)
+    svc, _, _ = make_services(provider=prov)
+    svc.settings.agent.task_timeout_s = 0.3
+    t = await run_to_end(svc, "x")
+    assert t.status == "timeout"
+
+
+async def test_model_error_midway(make_services):
+    svc, _, _ = make_services([plan("x"), AIError("The AI model took too long to answer.")])
+    t = await run_to_end(svc, "x")
+    assert t.status == "error" and "too long" in t.error
+
+
+# ----------------------------------------------------------------- stop
+async def test_stop_while_model_thinking(make_services):
+    prov = ScriptedProvider([plan("x")] + [act("list_windows")] * 50, delay=0.2)
+    svc, _, _ = make_services(provider=prov)
+    rt = svc.engine.start("x")
+    await asyncio.sleep(0.3)
+    t0 = asyncio.get_running_loop().time()
+    assert await svc.engine.stop()
+    assert asyncio.get_running_loop().time() - t0 < 1.0
+    assert svc.db.get_task(rt.id).status == "cancelled"
+
+
+async def test_stop_while_waiting_for_approval(make_services):
+    svc, fc, _ = make_services([plan("x"), act("click_at", x=1, y=1), finish()])
+    rt = svc.engine.start("x")
+    for _ in range(100):
+        if svc.approvals.pending():
+            break
+        await asyncio.sleep(0.01)
+    assert svc.approvals.pending()
+    await svc.engine.stop()
+    assert svc.db.get_task(rt.id).status == "cancelled" and not svc.approvals.pending()
+    assert not any(e.startswith("click ") for e in fc.log)
+
+
+async def test_stop_during_typing(make_services):
+    svc, fc, _ = make_services([plan("x"), act("launch_app", app="notepad"),
+                                act("type_text", text="y" * 4000), finish()])
+
+    slow = fc.type_text
+
+    def slow_type(text, cancel):
+        import time
+        for i in range(0, len(text), 100):
+            if cancel.is_set():
+                from nova.computer.base import Cancelled
+                raise Cancelled()
+            time.sleep(0.02)
+        return slow(text, cancel)
+    fc.type_text = slow_type
+    rt = svc.engine.start("x")
+    for _ in range(200):
+        if any(s.tool == "type_text" for s in (svc.db.get_task(rt.id).steps or [])):
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    await svc.engine.stop()
+    await asyncio.sleep(0.2)
+    assert svc.db.get_task(rt.id).status == "cancelled"
+    notepad = next(w for w in fc.windows if w.app == "notepad")
+    assert len(notepad.text) < 4000
+
+
+async def test_only_one_task_at_a_time(make_services):
+    prov = ScriptedProvider([plan("x")] + [act("list_windows")] * 50, delay=0.1)
+    svc, _, _ = make_services(provider=prov)
+    svc.engine.start("x")
+    with pytest.raises(RuntimeError, match="Another task"):
+        svc.engine.start("y")
+    await svc.engine.stop()
+
+
+async def test_other_models_unloaded_before_task(make_services):
+    prov = ScriptedProvider([plan("x"), finish()])
+    prov.loaded = ["gemma3:4b"]
+    svc, _, _ = make_services(provider=prov)
+    await run_to_end(svc, "x")
+    assert prov.unloaded == ["gemma3:4b"]

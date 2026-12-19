@@ -1,0 +1,134 @@
+"""Tool registry validation and the risk policy of every MVP tool."""
+
+import pytest
+
+from nova.browser.controller import FakeBrowser
+from nova.computer.fake import fake_backend
+from nova.computer.runner import ThreadRunner
+from nova.config import AppSettings
+from nova.security.paths import FolderGuard
+from nova.tools.base import Risk, ToolContext
+from nova.tools.builtin import default_registry, normalise_combo
+
+
+@pytest.fixture
+def ctx(approved, tmp_path):
+    computer, fc = fake_backend()
+    c = ToolContext(task_id="t", computer=computer, automation=ThreadRunner("t"),
+                    browser=FakeBrowser(), browser_runner=ThreadRunner("b"),
+                    settings=AppSettings(), folders=FolderGuard([str(approved)]), data_dir=tmp_path)
+    c.fc = fc  # type: ignore[attr-defined]
+    return c
+
+
+reg = default_registry()
+
+
+async def risk(ctx, tool, **args):
+    t, a = reg.parse(tool, args)
+    return await t.assess(a, ctx)
+
+
+def test_parse_unknown_tool():
+    with pytest.raises(ValueError, match="Unknown tool"):
+        reg.parse("run_shell", {"cmd": "format c:"})
+
+
+def test_parse_bad_args():
+    with pytest.raises(ValueError, match="Invalid arguments for type_text"):
+        reg.parse("type_text", {"text": ""})
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        reg.parse("type_text", "hello")
+    with pytest.raises(ValueError):
+        reg.parse("click_at", {"x": -5, "y": 3})
+
+
+def test_action_schema_lists_every_tool():
+    schema = reg.action_schema()
+    names = [v["properties"]["tool"]["const"] for v in schema["properties"]["action"]["anyOf"]]
+    assert names == reg.names()
+    assert "run_shell" not in names
+
+
+def test_prompt_listing_mentions_tools():
+    listing = reg.prompt_listing()
+    assert "launch_app(app: string)" in listing and "finish(" in listing
+
+
+async def test_launch_policy(ctx):
+    assert (await risk(ctx, "launch_app", app="Notepad")).risk == Risk.SAFE
+    assert (await risk(ctx, "launch_app", app="calc")).risk == Risk.SAFE
+    r = await risk(ctx, "launch_app", app="cmd")
+    assert r.risk == Risk.DENY and "not in the list" in r.deny_reason
+    ctx.settings.allowed_apps = ["notepad"]
+    assert (await risk(ctx, "launch_app", app="chrome")).risk == Risk.DENY
+
+
+async def test_press_keys_policy(ctx):
+    assert (await risk(ctx, "press_keys", keys=["enter"])).risk == Risk.SAFE
+    assert (await risk(ctx, "press_keys", keys=["Control", "A"])).risk == Risk.SAFE
+    assert (await risk(ctx, "press_keys", keys=["alt", "f4"])).risk == Risk.CONFIRM
+    assert (await risk(ctx, "press_keys", keys=["ctrl", "shift", "k"])).risk == Risk.CONFIRM
+    assert (await risk(ctx, "press_keys", keys=["win", "r"])).risk == Risk.DENY
+    assert (await risk(ctx, "press_keys", keys=["ctrl", "alt", "delete"])).risk == Risk.DENY
+    assert (await risk(ctx, "press_keys", keys=["ctrl", "s"])).risk == Risk.DENY
+
+
+def test_normalise_combo():
+    assert normalise_combo(["shift", "Control", "tab"]) == "ctrl+shift+tab"
+
+
+async def test_typing_blocked_in_file_dialog(ctx):
+    await ctx.auto(ctx.fc.launch, "notepad", 5)
+    assert (await risk(ctx, "type_text", text="hi")).risk == Risk.SAFE
+    ctx.fc.press_keys(["ctrl", "s"])  # opens the fake Save As dialog
+    assert (await risk(ctx, "type_text", text="C:\\Windows\\x.txt")).risk == Risk.DENY
+    assert (await risk(ctx, "press_keys", keys=["enter"])).risk == Risk.DENY
+    assert (await risk(ctx, "press_keys", keys=["esc"])).risk == Risk.SAFE
+
+
+async def test_save_file_policy(ctx, approved, tmp_path):
+    assert (await risk(ctx, "save_file", path=str(approved / "a.txt"))).risk == Risk.SAFE
+    (approved / "exists.txt").write_text("x")
+    assert (await risk(ctx, "save_file", path=str(approved / "exists.txt"))).risk == Risk.CONFIRM
+    r = await risk(ctx, "save_file", path=str(tmp_path / "outside.txt"))
+    assert r.risk == Risk.DENY and "outside" in r.deny_reason
+
+
+async def test_click_policies(ctx):
+    assert (await risk(ctx, "click_control", name="Seven")).risk == Risk.SAFE
+    assert (await risk(ctx, "click_control", name="Send")).risk == Risk.CONFIRM
+    assert (await risk(ctx, "click_control", name="Delete file")).risk == Risk.CONFIRM
+    assert (await risk(ctx, "click_at", x=10, y=10)).risk == Risk.CONFIRM
+    assert (await risk(ctx, "close_window", title_contains="Notepad")).risk == Risk.CONFIRM
+
+
+async def test_url_policy(ctx):
+    assert (await risk(ctx, "open_web_page", url="example.com")).risk == Risk.SAFE
+    for bad in ["file:///C:/Windows/win.ini", "javascript:alert(1)", "chrome://settings"]:
+        assert (await risk(ctx, "open_web_page", url=bad)).risk == Risk.DENY
+
+
+async def test_tools_verify_results(ctx, approved):
+    t, a = reg.parse("launch_app", {"app": "notepad"})
+    r = await t.run(a, ctx)
+    assert r.ok and r.verified
+    t, a = reg.parse("type_text", {"text": "Hello NOVA"})
+    r = await t.run(a, ctx)
+    assert r.ok and r.verified
+    t, a = reg.parse("save_file", {"path": str(approved / "hello.txt")})
+    r = await t.run(a, ctx)
+    assert r.ok and r.verified
+    assert (approved / "hello.txt").read_text() == "Hello NOVA"
+
+
+async def test_screenshot_tool(ctx):
+    t, a = reg.parse("take_screenshot", {})
+    r = await t.run(a, ctx)
+    assert r.ok and r.data["screenshot"].endswith(".jpg")
+
+
+def test_normalise_url_ports():
+    from nova.browser.controller import normalise_url
+    assert normalise_url("example.com:8080/x") == "https://example.com:8080/x"
+    assert normalise_url("http://localhost:3000") == "http://localhost:3000"

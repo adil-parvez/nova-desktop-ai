@@ -1,0 +1,55 @@
+"""Known applications the agent may launch, and how to recognise their windows."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class AppSpec:
+    key: str
+    display: str
+    # Executable names tried in order (resolved through Windows "App Paths" or PATH).
+    executables: tuple[str, ...]
+    # Regex matched against the window title (zero-width spaces removed first).
+    title_pattern: str
+    class_name: str | None = None
+    aliases: tuple[str, ...] = ()
+
+    def matches(self, title: str, class_name: str = "") -> bool:
+        if self.class_name and class_name == self.class_name:
+            return True
+        return re.search(self.title_pattern, clean_title(title), re.IGNORECASE) is not None
+
+
+def clean_title(title: str) -> str:
+    # Edge puts a zero-width space in "Microsoft\u200b Edge".
+    return title.replace("\u200b", "").replace("\u200e", "")
+
+
+APPS: dict[str, AppSpec] = {
+    a.key: a
+    for a in [
+        AppSpec("notepad", "Notepad", ("notepad.exe",), r"notepad$", aliases=("text editor",)),
+        AppSpec("calculator", "Calculator", ("calc.exe",), r"^calculator$", aliases=("calc",)),
+        AppSpec("chrome", "Google Chrome", ("chrome.exe",), r"google chrome$",
+                aliases=("google chrome",)),
+        AppSpec("edge", "Microsoft Edge", ("msedge.exe",), r"microsoft\s*edge$",
+                aliases=("microsoft edge", "msedge")),
+        AppSpec("explorer", "File Explorer", ("explorer.exe",), r"file explorer$",
+                class_name="CabinetWClass", aliases=("file explorer", "files")),
+    ]
+}
+
+
+def find_app(name: str, allowed: list[str]) -> AppSpec | None:
+    n = name.strip().lower().removesuffix(".exe")
+    for spec in APPS.values():
+        if spec.key not in allowed:
+            continue
+        if n == spec.key or n == spec.display.lower() or n in spec.aliases:
+            return spec
+        if any(n == e.removesuffix(".exe") for e in spec.executables):
+            return spec
+    return None

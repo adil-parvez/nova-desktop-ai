@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+# Node
+node_modules/
+desktop/out/
+desktop/dist/
+desktop/release/
+# Local data
+*.db
+*.sqlite
+.env
+.DS_Store
