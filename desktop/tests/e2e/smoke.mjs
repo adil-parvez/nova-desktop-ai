@@ -10,6 +10,8 @@ const root = resolve(here, '../..')
 const backendDir = resolve(root, '../backend')
 const shots = resolve(root, 'test-results')
 mkdirSync(shots, { recursive: true })
+// Screenshots are evidence only; some headless CI displays cannot capture them.
+const snap = async (w, name, opts = {}) => { try { await w.screenshot({ path: `${shots}/${name}`, ...opts }) } catch (e) { console.warn('screenshot skipped:', e.message) } }
 
 const app = await electron.launch({
   args: [root, '--no-sandbox'],
@@ -23,22 +25,22 @@ const fail = async (msg) => { console.error('FAIL:', msg); try { const w = await
 try {
   const win = await app.firstWindow()
   await win.waitForSelector('text=What can I do for you?', { timeout: 60000 })
-  await win.screenshot({ path: `${shots}/1-dashboard.png` })
+  await snap(win, '1-dashboard.png')
   await win.getByLabel('Instruction').fill('Open Notepad, type "Hello from NOVA." and save it')
   await win.getByRole('button', { name: 'Send' }).click()
   await win.waitForSelector('text=Current task', { timeout: 10000 })
   await win.getByRole('dialog', { name: 'Approval needed' }).waitFor({ timeout: 30000 })
-  await win.screenshot({ path: `${shots}/2-approval.png` })
+  await snap(win, '2-approval.png')
   await win.getByRole('button', { name: 'Allow', exact: true }).click()
   await win.waitForSelector('text=saved it as hello.txt', { timeout: 30000 })
-  await win.screenshot({ path: `${shots}/3-report.png` })
+  await snap(win, '3-report.png')
   const steps = await win.getByLabel('Steps').locator('li').count()
   if (steps !== 4) await fail(`expected 4 steps, saw ${steps}`)
   await win.getByRole('button', { name: 'History' }).click()
   await win.waitForSelector('text=Activity history')
   await win.getByRole('button', { name: 'Settings' }).click()
   await win.waitForSelector('text=Approved folders')
-  await win.screenshot({ path: `${shots}/4-settings.png`, fullPage: true })
+  await snap(win, '4-settings.png', { fullPage: true })
   console.log('PASS: full app smoke test')
 } catch (e) {
   await fail(e.message)

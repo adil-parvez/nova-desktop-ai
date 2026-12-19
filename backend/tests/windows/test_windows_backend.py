@@ -50,6 +50,8 @@ def test_notepad_type_and_save(wc, tmp_path):
 
 def test_calculator_buttons(wc):
     w = wc.launch("calculator", 20)
+    time.sleep(1.5)
+    print("Calculator controls:", [(e.name, e.control_type) for e in wc.list_elements(w.handle, 150)])
     for name in ["Clear", "Two", "Plus", "Three", "Equals"]:
         try:
             wc.click_element(w.handle, name, "Button")

@@ -275,18 +275,25 @@ class WindowsComputer:
                 break
         return out
 
-    def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement:
+    def _find_control(self, handle: int, name: str, control_type: str | None):
         w = self._wrapper(handle)
-        crit = {"title": name}
-        if control_type:
-            crit["control_type"] = control_type
-        matches = w.descendants(**crit)
-        if not matches:
-            matches = [d for d in w.descendants(control_type=control_type) if
-                       (d.element_info.name or "").lower() == name.lower()] if control_type else []
-        if not matches:
+        needle = name.strip().lower()
+        for d in w.descendants(control_type=control_type) if control_type else w.descendants():
+            ei = d.element_info
+            if (ei.name or "").strip().lower() == needle or \
+                    (ei.automation_id or "").strip().lower() == needle:
+                return w, d
+        return w, None
+
+    def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement:
+        # UWP apps (Calculator) fill in their controls a moment after the window appears.
+        deadline = time.monotonic() + 3.0
+        w, el = self._find_control(handle, name, control_type)
+        while el is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+            w, el = self._find_control(handle, name, control_type)
+        if el is None:
             raise AutomationError(f"No '{name}' control found in '{w.element_info.name}'.")
-        el = matches[0]
         try:
             el.invoke()
         except Exception:  # noqa: BLE001

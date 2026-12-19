@@ -45,4 +45,4 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --python 3.12
       - run: uv run pytest -q tests/unit tests/integration tests/e2e
-      - run: uv run pytest -q -m windows tests/windows
+      - run: uv run pytest -q -s -m windows tests/windows
