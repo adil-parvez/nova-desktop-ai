@@ -14,6 +14,9 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
+- The backend now exits promptly: the live event stream noticed a closed connection only on the next event, so shutdown could hang (seen on the PC after Ctrl+Break). Graceful shutdown is capped at 5 s, and the desktop app asks the backend to exit through `POST /api/shutdown` before killing it.
+- Saving a file the user did not ask for is refused without asking (the model asked in every PC run).
+- The model is told to keep a page's exact meaning when summarising (a summary had dropped "needing" from "without needing permission").
 - Typing is now exact under load: empty or fully selected editors (e.g. a new Notepad document) get their text set through UI Automation and checked, with NOVA correcting any mismatch itself; elsewhere it types one letter at a time. Batched key events were garbled in 16 of 21 attempts on the PC while the model was running.
 - After correct text is typed for a request that asks for a file, the model is told that saving is the next step.
 - **Security:** NOVA's Playwright browser now runs with Chrome's sandbox enabled (Playwright disables it by default).

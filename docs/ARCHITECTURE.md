@@ -2,7 +2,7 @@
 
 ## Processes
 
-1. **Electron main** (`desktop/src/main`): windows, tray, global Stop hotkey, control banner, and the backend's lifecycle. Starts the backend with a random 32-byte token in its environment, waits for `NOVA_READY port=N`, restarts it once on a crash, and kills its process tree on quit.
+1. **Electron main** (`desktop/src/main`): windows, tray, global Stop hotkey, control banner, and the backend's lifecycle. Starts the backend with a random 32-byte token in its environment, waits for `NOVA_READY port=N`, restarts it once on a crash, and on quit asks it to exit through `POST /api/shutdown`, killing its process tree only if it has not exited within 6 s.
 2. **Renderer** (`desktop/src/renderer`): React UI, sandboxed (`contextIsolation`, no Node, strict CSP). Talks to the backend over HTTP + WebSocket on 127.0.0.1 with the token, which it gets from the preload bridge.
 3. **Backend** (`backend/nova`): FastAPI + Uvicorn on 127.0.0.1, random port.
 4. **Ollama**: local model server on 127.0.0.1:11434.
@@ -56,6 +56,6 @@ Default `qwen3:4b`, context 8192, temperature 0.2 per step and 0.4 for planning,
 ## Known design limits (Phase 1)
 
 - Only one task at a time.
-- Automation calls cannot be force-killed mid-call; timeouts free the agent, and typing checks Stop every 20 characters.
+- Automation calls cannot be force-killed mid-call; timeouts free the agent, and typing checks Stop before every letter (text set directly through UI Automation is instant).
 - Save-dialog detection relies on English dialog titles ("Save As").
 - No vision model yet; understanding comes from UI Automation text.

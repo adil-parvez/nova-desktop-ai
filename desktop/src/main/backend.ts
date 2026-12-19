@@ -180,14 +180,21 @@ export class BackendManager extends EventEmitter {
       this.setState({ status: 'stopped' })
       return
     }
+    const child = this.child
+    const exited = new Promise<boolean>((r) => {
+      if (child.exitCode !== null) r(true)
+      else child.once('exit', () => r(true))
+    })
+    const wait = (ms: number) => Promise.race([exited, new Promise<boolean>((r) => setTimeout(() => r(false), ms))])
     try {
-      await this.request('/api/tasks/stop', { method: 'POST' })
+      // Clean exit first: stops any task, closes the database and unloads nothing abruptly.
+      await this.request('/api/shutdown', { method: 'POST' })
+      if (await wait(6000)) return
     } catch {
-      // backend may already be gone
+      // backend may already be gone, or not answering
     }
-    const exited = new Promise<void>((r) => this.child?.once('exit', () => r()))
     this.kill()
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))])
+    await wait(5000)
   }
 }
 

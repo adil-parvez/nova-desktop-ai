@@ -17,7 +17,6 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Web
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from starlette.websockets import WebSocketDisconnect
 
 from nova import __version__
 from nova.ai.base import AIError, ProviderUnavailable
@@ -210,6 +209,16 @@ def create_app(services: Services, token: str) -> FastAPI:
         s.db.audit("task.started", {"instruction": body.instruction[:500]}, rt.id)
         return {"id": rt.id}
 
+    @app.post("/api/shutdown", dependencies=[api])
+    async def shutdown():
+        """Ask the backend to exit cleanly (stops the task, closes the database)."""
+        hook = getattr(app.state, "request_shutdown", None)
+        if hook is None:
+            raise HTTPException(503, "Shutdown is not available in this mode.")
+        await s.engine.stop()
+        hook()
+        return {"ok": True}
+
     @app.post("/api/tasks/stop", dependencies=[api])
     async def stop_task():
         stopped = await s.engine.stop()
@@ -274,14 +283,25 @@ def create_app(services: Services, token: str) -> FastAPI:
             return
         await ws.accept()
         q = s.bus.subscribe()
-        try:
+
+        async def pump() -> None:
             await ws.send_json({"type": "hello", "data": {"version": __version__}})
             while True:
-                evt = await q.get()
-                await ws.send_json(evt)
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+                await ws.send_json(await q.get())
+
+        async def watch() -> None:
+            # Notice a closed client (or server shutdown) right away, not only when the
+            # next event arrives; otherwise shutdown waited for this handler forever.
+            while (await ws.receive())["type"] != "websocket.disconnect":
+                pass
+
+        tasks = [asyncio.create_task(pump()), asyncio.create_task(watch())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             s.bus.unsubscribe(q)
 
     return app

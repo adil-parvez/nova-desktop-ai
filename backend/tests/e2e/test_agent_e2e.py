@@ -307,13 +307,16 @@ async def test_repeated_identical_action_is_blocked(make_services):
     assert "already done twice" in t.steps[2].result
 
 
-async def test_unrequested_save_asks_first(make_services, approved):
+async def test_unrequested_save_is_refused_without_asking(make_services, approved):
+    """Regression: on the PC the model asked to save in task b every run."""
     target = approved / "x.txt"
     svc, _, _ = make_services([plan("type"), act("launch_app", app="notepad"),
                                act("type_text", text="hi"), act("save_file", path=str(target)),
                                finish()])
-    t = await run_to_end(svc, "Open Notepad and type hi", approve=False)
-    assert t.steps[2].status == "denied" and not target.exists()
+    # approve=True: if NOVA asked, the save would go through. It must not ask.
+    t = await run_to_end(svc, "Open Notepad and type hi", approve=True)
+    assert t.steps[2].status == "blocked" and "did not ask" in t.steps[2].result
+    assert not target.exists() and t.status == "completed"
 
 
 

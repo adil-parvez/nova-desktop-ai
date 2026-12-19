@@ -480,8 +480,10 @@ class SaveFile(Tool):
         if p.exists():
             return Assessment(risk=Risk.CONFIRM, description=f"Replace the existing file {p}")
         if not _asked_to_save(ctx.instruction):
-            return Assessment(risk=Risk.CONFIRM, description=(
-                f"Save the document as {p} (you did not ask NOVA to save a file)"))
+            # Refused outright rather than asked: on the PC the model asked every run,
+            # and the user had to deny a question they never needed to see.
+            return _deny(self.describe(a), "The user did not ask to save a file. Do not save; "
+                                           "if the request is done, call finish.")
         return Assessment(risk=Risk.SAFE, description=f"Save the document as {p}")
 
     async def run(self, a, ctx):

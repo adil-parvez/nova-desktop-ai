@@ -169,10 +169,10 @@ def test_blank_document_titles():
     assert not is_blank_document("*shopping.txt - Notepad")
 
 
-async def test_unrequested_save_needs_approval(ctx, approved):
+async def test_unrequested_save_is_refused(ctx, approved):
     ctx.instruction = "Open Notepad and type hello"
     r = await risk(ctx, "save_file", path=str(approved / "a.txt"))
-    assert r.risk == Risk.CONFIRM and "did not ask" in r.description
+    assert r.risk == Risk.DENY and "did not ask" in r.deny_reason
 
 
 async def test_web_address_cannot_be_typed_into_browser(ctx):

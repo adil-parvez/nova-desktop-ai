@@ -92,6 +92,14 @@ Backend tests 105 passed, 7 skipped. Both runs: 7 of 8 tasks passed (a to g); "s
 
 A one-minute typing check in a blank Notepad document (model idle), 5 tries per method: SendInput batches of 20 or 5 letters 3 of 5 exact; one letter at a time 5 of 5; pywinauto key presses 5 of 5; setting the text through UI Automation 5 of 5 and fastest. Fixed afterwards: empty (or fully selected) editors in non-browser apps get their text set through UI Automation and checked, and NOVA corrects a mismatch itself (letter-by-letter, then set again) instead of spending model steps; everywhere else it types one letter at a time. After correct text, the model is told that saving is the next step when the user asked for a file. NOVA's browser now runs with Chrome's sandbox on (Playwright turns it off by default).
 
+### Typing check and two runs in a row on the user's PC (commit a25143d), 2026-12-19
+
+Typing check with the model busy, using NOVA's own `type_text`: short sentence, 303-letter paragraph and Bangla+English, 5 times each, into a blank and a non-empty Notepad document: 30 of 30 exact.
+
+Both full runs: all 8 tasks carried out (a to g pass; h saved its file right after typing, in 128 to 129 s and 4 steps, where it timed out at 600 s before). Typing 6 of 6 right first time. No reply timeouts; 33 and 36 model calls, about 21 s per step. Ollama peak 3.4 to 4.3 GB; lowest available RAM 2.5 GB. NOVA's browser opened with Chrome's sandbox on (no "--no-sandbox" warning). Nothing was typed or clicked in the user's Chrome.
+
+Open points: (1) h's summary dropped a word and changed the meaning ("without needing permission" became "without permission") in both runs, a limit of the small model; (2) NOVA asked to save in task b although the user had not asked (denied); (3) the backend did not exit within 20 s of Ctrl+Break. Fixed afterwards: the event stream now notices closed connections at once (a regression test reproduced the hang), uvicorn's graceful shutdown is capped at 5 s, a token-protected `POST /api/shutdown` lets the app close the backend cleanly before falling back to killing it; unrequested saves are refused without a question; the prompt tells the model to keep a page's exact meaning when summarising.
+
 ### Linux container results
 
 Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. These do not prove real Qwen3 behaviour.

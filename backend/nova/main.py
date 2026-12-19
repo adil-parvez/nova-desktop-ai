@@ -53,8 +53,9 @@ def main(argv: list[str] | None = None) -> int:
     port = args.port or _free_port()
 
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
-                            access_log=False, lifespan="on")
+                            access_log=False, lifespan="on", timeout_graceful_shutdown=5)
     server = uvicorn.Server(config)
+    app.state.request_shutdown = lambda: setattr(server, "should_exit", True)
 
     async def serve():
         task = asyncio.create_task(server.serve())
