@@ -6,7 +6,17 @@ See [DEVELOPMENT.md](DEVELOPMENT.md#checks). Markers: `windows` (real Windows de
 
 ## Phase 1 test report (2026-12-19, in progress)
 
-Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. Nothing here proves real Windows automation or real Qwen3 behaviour yet.
+### Windows CI (GitHub Actions, image windows-2025-vs2026)
+
+All green on 2026-12-19: 86 backend tests passed (2 skipped: real Ollama, Linux-only symlink test) and **5 of 5 real Windows automation tests passed**: launch Notepad, type text (including `{ } +`), read it back through UI Automation, save to a file through the real Save dialog, keyboard shortcuts, screenshot capture, Stop interrupting typing, and Calculator 2 + 3 = 5 by clicking buttons.
+
+The first two Windows runs found one real problem: the runner has the classic Calculator, which names its buttons "2" and "Add", while Windows 10/11 Calculator uses "Two" and "Plus". Control lookup now waits up to 3 seconds for UWP apps to finish loading and accepts both names.
+
+Windows Server is not Windows 10/11, and the CI runner has no Ollama, so the acceptance run on a real PC is still required.
+
+### Linux container results
+
+Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. These do not prove real Qwen3 behaviour.
 
 ### Automated results
 
@@ -15,7 +25,7 @@ Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 
 | Backend unit (`tests/unit`) | 52 passed | Approved-folder guard (escapes, symlinks, Windows name rules), tool registry validation, risk policy of every tool, DB, settings fallback, approvals, thread timeouts, shortcut mapping, Ollama client (mocked HTTP), model manager |
 | Backend integration (`tests/integration/test_api.py`) | 10 passed | Token auth, Host check, settings validation, folders, models, full task over HTTP + WebSocket, approvals and Stop via API, screenshot name validation |
 | Backend e2e (`tests/e2e`) | 24 passed | MVP tasks and failure cases with scripted model + simulated computer (table below) |
-| Windows automation (`tests/windows`) | 5 skipped | Needs Windows |
+| Windows automation (`tests/windows`) | 5 skipped here, 5 passed on Windows CI | Real Notepad, Calculator, typing, saving, shortcuts, screenshots, Stop |
 | Real Ollama (`test_real_ollama.py`) | 1 skipped | Needs Ollama |
 | Desktop unit/component (Vitest) | 13 passed | Backend launcher helpers, event store, Dashboard, TaskPanel, approval card |
 | Electron to Python (Vitest, real process) | included above | Real backend process start, token auth, clean stop, no leftover processes |
@@ -64,5 +74,4 @@ Not measured yet: needs Ollama. `test_real_ollama.py` prints model load time, pe
 
 ### Still to do for Phase 1 acceptance
 
-1. Windows CI job (`.github/workflows/ci.yml`) once the repository exists.
-2. On a real Windows 10/11 PC with Ollama and `qwen3:4b`: `uv run pytest -m windows tests/windows`, `NOVA_TEST_OLLAMA=1 uv run pytest -m ollama -s`, then the 8 acceptance tasks by hand in the app, plus RAM/CPU readings during a task.
+1. On a real Windows 10/11 PC with Ollama and `qwen3:4b`: `uv run pytest -m windows tests/windows`, `NOVA_TEST_OLLAMA=1 uv run pytest -m ollama -s`, then the 8 acceptance tasks by hand in the app, plus RAM/CPU readings during a task.
