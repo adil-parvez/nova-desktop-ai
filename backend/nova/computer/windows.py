@@ -66,6 +66,24 @@ def keys_to_send_keys(keys: list[str]) -> str:
     return mods + ("(" + "".join(main) + ")" if mods and len(main) > 1 else "".join(main))
 
 
+# Different Windows versions name the same control differently, e.g. the modern
+# Calculator says "Two"/"Plus" and the classic one (Windows Server) says "2"/"Add".
+_SYNONYM_GROUPS = [
+    {"zero", "0"}, {"one", "1"}, {"two", "2"}, {"three", "3"}, {"four", "4"}, {"five", "5"},
+    {"six", "6"}, {"seven", "7"}, {"eight", "8"}, {"nine", "9"},
+    {"plus", "add", "+"}, {"minus", "subtract", "-"}, {"multiply by", "multiply", "times", "*", "x"},
+    {"divide by", "divide", "/"}, {"equals", "=", "equal"}, {"clear", "c"},
+]
+
+
+def control_synonyms(name: str) -> set[str]:
+    n = name.strip().lower()
+    for group in _SYNONYM_GROUPS:
+        if n in group:
+            return set(group)
+    return {n}
+
+
 def _set_dpi_aware() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
@@ -277,11 +295,11 @@ class WindowsComputer:
 
     def _find_control(self, handle: int, name: str, control_type: str | None):
         w = self._wrapper(handle)
-        needle = name.strip().lower()
+        needles = control_synonyms(name)
         for d in w.descendants(control_type=control_type) if control_type else w.descendants():
             ei = d.element_info
-            if (ei.name or "").strip().lower() == needle or \
-                    (ei.automation_id or "").strip().lower() == needle:
+            if (ei.name or "").strip().lower() in needles or \
+                    (ei.automation_id or "").strip().lower() in needles:
                 return w, d
         return w, None
 

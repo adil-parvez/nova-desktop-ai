@@ -4,7 +4,7 @@ import pytest
 
 from nova.computer.base import AutomationError
 from nova.computer.runner import ThreadRunner
-from nova.computer.windows import keys_to_send_keys
+from nova.computer.windows import control_synonyms, keys_to_send_keys
 from nova.config import AppSettings
 from nova.security.approvals import ApprovalBroker
 from nova.services.db import Database, SettingRow
@@ -91,3 +91,9 @@ async def test_thread_runner_timeout():
     with pytest.raises(AutomationError, match="did not finish"):
         await r.run(time.sleep, 0.5, timeout_s=0.05)
     assert await r.run(lambda: 5, timeout_s=1) == 5
+
+
+def test_control_synonyms():
+    assert {"two", "2"} <= control_synonyms("Two")
+    assert "add" in control_synonyms("Plus") and "plus" in control_synonyms("add")
+    assert control_synonyms("Save") == {"save"}
