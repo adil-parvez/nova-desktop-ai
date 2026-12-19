@@ -261,6 +261,7 @@ class AgentEngine:
         history: list[str] = []
         failures = 0
         last_signature, repeats = None, 0
+        successful_actions, early_finishes = 0, 0
         note = None
         for index in range(1, ag.max_actions + 1):
             if rt.cancel.is_set():
@@ -269,6 +270,17 @@ class AgentEngine:
             tool, args, thought, expect = await self._next_action(rt, plan, history, observation, note)
             note = None
             if isinstance(tool, Finish):
+                if args.status == "done" and successful_actions == 0:
+                    # A task is never "done" without doing anything (seen on a real PC:
+                    # "Launch Chrome" finished with zero actions because Chrome was open).
+                    early_finishes += 1
+                    if early_finishes >= 2:
+                        return "needs_user", ("NOVA did not carry out any action for this task, "
+                                              "so it cannot confirm it was done. " + args.summary)
+                    history.append(f"#{index} finish -> REJECTED: no action has been done yet in "
+                                   "this task. Do the task with a tool first, or finish with "
+                                   "need_user and explain why.")
+                    continue
                 status = {"done": "completed", "failed": "failed", "need_user": "needs_user"}[args.status]
                 return status, args.summary
 
@@ -360,6 +372,8 @@ class AgentEngine:
             history.append(f"#{index} {tool.name} {args.model_dump_json()} -> "
                            f"{'OK' if result.ok else 'FAILED'}{check}: {result.message[:600]}")
             failures = 0 if result.ok else failures + 1
+            if result.ok:
+                successful_actions += 1
             if failures >= ag.max_consecutive_failures:
                 raise TaskStop("failed", f"Stopped after {failures} failed actions in a row. "
                                          f"Last error: {result.message}")

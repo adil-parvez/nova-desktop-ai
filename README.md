@@ -13,6 +13,12 @@ A fully local, subscription-free Windows desktop AI agent. You type what you wan
 - Show every step live, with a screenshot after each action
 - Ask for your OK before risky actions; Stop button and **Ctrl+Alt+Esc** emergency stop
 
+## Known limitations
+
+- Each AI step takes about 15 to 25 seconds on a CPU-only PC; simple tasks take 30 s to 2 minutes.
+- The 4B model sometimes picks the wrong tool or writes an inaccurate summary. Check summaries before relying on them.
+- The AI needs about 4 to 5 GB of RAM; close heavy apps (like a browser with many tabs) on 16 GB PCs.
+
 ## Quick start (development)
 
 Requirements: Windows 10/11, Python 3.12 with [uv](https://docs.astral.sh/uv/), Node.js 22, Ollama.

@@ -457,6 +457,7 @@ class OpenWebPage(Tool):
 
     async def run(self, a, ctx):
         page = await ctx.web(ctx.browser.open, a.url)
+        ctx.web_page_opened = True
         return ToolResult(ok=True, verified=bool(page.url),
                           message=f"Opened '{page.title}' at {page.url}.", data={"url": page.url})
 
@@ -470,6 +471,12 @@ class ReadWebPage(Tool):
 
     def describe(self, a):
         return "Read the web page"
+
+    async def assess(self, a, ctx):
+        if not ctx.web_page_opened:
+            # A page left open by an earlier task may be stale or not the one asked for.
+            return _deny(self.describe(a), "Open the page with open_web_page in this task first.")
+        return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
     async def run(self, a, ctx):
         page = await ctx.web(ctx.browser.read, ctx.settings.agent.observation_char_budget)

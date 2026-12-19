@@ -313,3 +313,27 @@ async def test_unrequested_save_asks_first(make_services, approved):
                                finish()])
     t = await run_to_end(svc, "Open Notepad and type hi", approve=False)
     assert t.steps[2].status == "denied" and not target.exists()
+
+
+
+async def test_cannot_finish_done_without_doing_anything(make_services):
+    """Regression: 'Launch Chrome' finished as done with zero actions on a real PC."""
+    svc, _, prov = make_services([plan("Open Chrome"), finish("Chrome launched."),
+                                  act("launch_app", app="chrome"), finish("Chrome is open.")])
+    t = await run_to_end(svc, "Launch Chrome")
+    assert t.status == "completed" and [s.tool for s in t.steps] == ["launch_app"]
+    assert "REJECTED" in prov.calls[2]["messages"][-1].content
+
+
+async def test_repeated_empty_finish_becomes_needs_user(make_services):
+    svc, _, _ = make_services([plan("x"), finish("done"), finish("done")])
+    t = await run_to_end(svc, "Launch Chrome")
+    assert t.status == "needs_user" and "did not carry out any action" in t.summary
+
+
+async def test_read_page_requires_opening_it_in_this_task(make_services):
+    svc, _, _ = make_services([plan("read"), act("read_web_page"),
+                               act("open_web_page", url="example.com"), act("read_web_page"),
+                               finish("It says: for use in examples.")])
+    t = await run_to_end(svc, "What does example.com say?")
+    assert [s.status for s in t.steps] == ["blocked", "done", "done"]

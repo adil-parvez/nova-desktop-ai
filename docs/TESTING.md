@@ -48,6 +48,23 @@ Result: 5 of 8 passed. **Phase 1 not accepted.** The run found a safety bug (the
 
 Fixes in the following commit, each with a regression test: never adopt an already-open window; browsers launched with a new window; web addresses can't be typed into browsers; browser reopens if closed; third identical action blocked; unrequested saves need approval; 10-minute task limit. Re-run on the user's PC pending.
 
+### Re-test on the user's PC (commit a8d34aa), 2026-12-19
+
+Tests: 95 backend passed, 5 of 5 Windows desktop, 13 of 13 desktop. The Chrome fix held: NOVA typed only into new Notepad documents and never touched the user's Chrome window.
+
+| Task | Result | Time |
+|---|---|---|
+| Open Notepad | worked | 57 s |
+| Type a sentence in Notepad | worked, no unrequested file | 111 s |
+| Type and save to an approved folder | worked | 93 s |
+| Open Calculator | worked | 43 s |
+| Launch Chrome | **false success**: reported done with zero actions | 29 s |
+| Go to example.com | worked | 53 s |
+| Say what example.com says | correct, but read the page left open by the previous task | 48 s |
+| Read page, write and save a summary | file saved, **summary inaccurate** | 149 s |
+
+6 of 8 correct. 29 model calls; steps mostly 16 to 25 s; Ollama peak about 4.8 GB; available RAM stayed above 2.6 GB. Fixed afterwards with regression tests: empty "done" rejected; pages must be opened in the same task before reading. Summary accuracy is a limit of the 4B model and is listed under known limitations. Final re-test pending.
+
 ### Linux container results
 
 Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. These do not prove real Qwen3 behaviour.

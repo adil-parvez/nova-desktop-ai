@@ -14,6 +14,8 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
+- A task could be reported "completed" with zero actions (seen on the user's PC: "Launch Chrome" while Chrome was open). "Done" is now rejected until at least one action succeeded; a second empty finish becomes "needs your help".
+- `read_web_page` now requires `open_web_page` in the same task, so NOVA never reads a stale page left open by an earlier task.
 - **Safety:** "launch Chrome" with the user's Chrome already open returned the user's own window and NOVA treated it as its own, so it typed a web address into it without asking (found on the user's PC). Now only windows NOVA really opened count as NOVA's; browsers are asked for a new window; an already-open window is reported as the user's, and typing, editing keys or clicking in it needs approval. Single-instance apps no longer make NOVA wait 20 s.
 - Typing a web address into any browser window is refused; the model is told to use `open_web_page`.
 - NOVA's browser window reopens if it was closed.

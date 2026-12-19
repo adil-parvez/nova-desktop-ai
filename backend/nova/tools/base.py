@@ -50,6 +50,7 @@ class ToolContext:
     # Windows NOVA opened during this task. Typing into any other window needs approval.
     opened_windows: set[int] = field(default_factory=set)
     instruction: str = ""
+    web_page_opened: bool = False  # set by open_web_page in this task
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(
