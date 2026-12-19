@@ -4,7 +4,11 @@ import './styles.css'
 
 function Overlay() {
   const [text, setText] = useState('NOVA is working')
-  useEffect(() => window.nova.onOverlayText(setText), [])
+  useEffect(() => {
+    const off = window.nova.onOverlayText(setText)
+    void window.nova.overlayText().then(setText)
+    return off
+  }, [])
   return (
     <div className="m-1 flex items-center gap-3 rounded-xl bg-red-600/95 px-4 py-2 text-sm text-white shadow-lg">
       <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-white" />

@@ -19,7 +19,8 @@ const api = {
   setTheme: (theme: 'system' | 'dark' | 'light') => ipcRenderer.invoke('nova:theme', theme),
   onBackendState: (cb: Listener<unknown>) => on('nova:backend-state', cb),
   onStopped: (cb: Listener<string>) => on('nova:stopped', cb),
-  onOverlayText: (cb: Listener<string>) => on('nova:overlay-text', cb)
+  onOverlayText: (cb: Listener<string>) => on('nova:overlay-text', cb),
+  overlayText: (): Promise<string> => ipcRenderer.invoke('nova:overlay-text-get')
 }
 
 contextBridge.exposeInMainWorld('nova', api)

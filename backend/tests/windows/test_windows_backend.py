@@ -117,6 +117,9 @@ def test_typing_paths_are_exact(wc):
     wc.type_text("!", threading.Event())
     time.sleep(0.3)
     assert wc._document_text(w.handle).replace("\r", "\n").strip().endswith("second line!")
+    # Empty the document so cleanup can close it without a "save changes?" prompt.
+    wc.press_keys(["ctrl", "a"])
+    wc.press_keys(["backspace"])
 
 
 def test_calculator_buttons(wc):

@@ -87,9 +87,6 @@ function showOverlay(description: string): void {
     if (target.url) overlay.loadURL(target.url)
     else overlay.loadFile(target.file!)
     overlay.on('closed', () => (overlay = null))
-    // The first text was sent before the page had loaded, so the first banner only
-    // said "NOVA is working". Re-send the latest text once the page is ready.
-    overlay.webContents.on('did-finish-load', () => overlay?.webContents.send('nova:overlay-text', overlayText))
   }
   overlayText = description
   overlay.webContents.send('nova:overlay-text', description)
@@ -132,6 +129,9 @@ function createTray(): void {
 function registerIpc(): void {
   ipcMain.handle('nova:backend', () => ({ url: backend.url, token: backend.token, state: backend.state }))
   ipcMain.handle('nova:stop', () => emergencyStop('button'))
+  // The banner page asks for the current text when it starts: text sent before its
+  // listener existed was lost, so the first banner only said "NOVA is working".
+  ipcMain.handle('nova:overlay-text-get', () => overlayText)
   ipcMain.handle('nova:restart-backend', async () => {
     await backend.stop()
     return backend.start()

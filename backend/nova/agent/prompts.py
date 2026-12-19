@@ -19,6 +19,8 @@ Turn the user's request into a short plan of concrete steps using these tools:
 Rules:
 - Each step is one simple action, for example "Open Notepad" or "Type the sentence".
 - Use at most 12 steps. Fewer is better.
+- For a website, the first step is "Open <address> with open_web_page". Do not add a step to
+  open Chrome or another browser unless the user asked for that browser.
 - Files can only be saved inside these approved folders: {folders}
 - If the request is unclear or impossible with these tools, leave steps empty and put a short
   question for the user in "clarification". Otherwise set "clarification" to "".
