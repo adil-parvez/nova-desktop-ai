@@ -177,3 +177,18 @@ async def test_web_address_cannot_be_typed_into_browser(ctx):
 async def test_click_in_foreign_window_needs_approval(ctx):
     await ctx.auto(ctx.fc.launch, "calculator", 5)
     assert (await risk(ctx, "click_control", name="Two")).risk == Risk.CONFIRM
+
+
+
+def test_url_and_launch_detection():
+    from nova.tools.builtin import required_launches, url_in_text
+    allowed = ["notepad", "calculator", "chrome", "edge", "explorer"]
+    assert url_in_text("Go to example.com and tell me") == "example.com"
+    assert url_in_text("open https://news.ycombinator.com/item?id=1.") == \
+        "https://news.ycombinator.com/item?id=1"
+    assert url_in_text(r"save it as D:\Nova AI\out\summary.txt") is None
+    assert url_in_text("type hello and save as note.txt") is None
+    assert required_launches("Launch Chrome", allowed) == {"chrome"}
+    assert required_launches("Open Notepad and type hi", allowed) == {"notepad"}
+    assert required_launches("Go to example.com", allowed) == set()
+    assert required_launches("Open example.com, then open Notepad", allowed) == {"notepad"}

@@ -65,6 +65,23 @@ Tests: 95 backend passed, 5 of 5 Windows desktop, 13 of 13 desktop. The Chrome f
 
 6 of 8 correct. 29 model calls; steps mostly 16 to 25 s; Ollama peak about 4.8 GB; available RAM stayed above 2.6 GB. Fixed afterwards with regression tests: empty "done" rejected; pages must be opened in the same task before reading. Summary accuracy is a limit of the 4B model and is listed under known limitations. Final re-test pending.
 
+### Final re-test on the user's PC (commit a8f4192), 2026-12-19
+
+Tests: 98 backend, 5 of 5 Windows desktop, 13 of 13 desktop passed. Nothing was typed or clicked in the user's Chrome.
+
+| Task | Result | Time |
+|---|---|---|
+| Open Notepad | worked | 80 s |
+| Type a sentence | worked | 116 s |
+| Type and save | worked | 114 s |
+| Open Calculator | worked | 42 s |
+| Launch Chrome | **false success**: listed windows, then "already open" | 88 s |
+| Go to example.com | worked | 126 s |
+| Say what example.com says | **failed**: kept reading without opening | 91 s |
+| Read, write and save a summary | worked, summary vague but not wrong | 237 s |
+
+6 of 8. Ollama peak about 4.9 GB; steps mostly 16 to 40 s. Fixed afterwards with regression tests: "done" requires the requested launch or page open; the requested address is opened automatically before reading. Another re-test is pending.
+
 ### Linux container results
 
 Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. These do not prove real Qwen3 behaviour.

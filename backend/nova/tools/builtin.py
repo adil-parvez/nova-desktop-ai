@@ -46,6 +46,38 @@ def _looks_like_url(text: str) -> bool:
     return bool(_URLISH.match(text))
 
 
+_URL_IN_TEXT = re.compile(r"\b((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s'\"]*)?)", re.I)
+_FILE_EXT = re.compile(r"\.(txt|md|docx?|xlsx?|csv|pdf|png|jpe?g|exe|py|json|log)$", re.I)
+
+
+def url_in_text(text: str) -> str | None:
+    """First web address mentioned in the user's instruction, if any (not file names)."""
+    for m in _URL_IN_TEXT.finditer(text):
+        candidate = m.group(1).rstrip(".,;:!?)")
+        if "\\" in text[max(0, m.start() - 3):m.start()] or _FILE_EXT.search(candidate):
+            continue
+        return candidate
+    return None
+
+
+_LAUNCH_VERB = re.compile(r"\b(open|launch|start|run)\b", re.I)
+
+
+def required_launches(instruction: str, allowed: list[str]) -> set[str]:
+    """Apps the user explicitly asked to open, e.g. 'Launch Chrome' -> {'chrome'}."""
+    if not _LAUNCH_VERB.search(instruction):
+        return set()
+    t = instruction.lower()
+    out = set()
+    for spec in APPS.values():
+        if spec.key not in allowed:
+            continue
+        names = {spec.key, spec.display.lower(), *spec.aliases}
+        if any(re.search(rf"\b{re.escape(n)}\b", t) for n in names):
+            out.add(spec.key)
+    return out
+
+
 async def _foreign_window(ctx: ToolContext):
     """The window in front, if NOVA did not open it in this task (else None)."""
     fg = await ctx.auto(ctx.computer.apps.foreground)
@@ -78,6 +110,8 @@ class LaunchApp(Tool):
         fg = await ctx.auto(ctx.computer.apps.foreground)
         ok = spec.matches(w.title, w.class_name)
         msg = f"{spec.display} is open: window '{w.title}'."
+        if ok:
+            ctx.launched_apps.add(spec.key)
         if w.nova_opened:
             ctx.opened_windows.add(w.handle)
         else:
@@ -475,10 +509,20 @@ class ReadWebPage(Tool):
     async def assess(self, a, ctx):
         if not ctx.web_page_opened:
             # A page left open by an earlier task may be stale or not the one asked for.
+            url = url_in_text(ctx.instruction)
+            if url:
+                return Assessment(risk=Risk.SAFE, description=f"Open {url} and read it")
             return _deny(self.describe(a), "Open the page with open_web_page in this task first.")
         return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
     async def run(self, a, ctx):
+        if not ctx.web_page_opened:
+            # Do not rely on the model to recover: open the address the user gave.
+            url = url_in_text(ctx.instruction)
+            if not url:
+                return ToolResult(ok=False, message="Open the page with open_web_page first.")
+            await ctx.web(ctx.browser.open, url)
+            ctx.web_page_opened = True
         page = await ctx.web(ctx.browser.read, ctx.settings.agent.observation_char_budget)
         return ToolResult(ok=True, message=f"Page '{page.title}' ({page.url}):\n{page.text}")
 

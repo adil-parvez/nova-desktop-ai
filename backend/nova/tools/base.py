@@ -51,6 +51,7 @@ class ToolContext:
     opened_windows: set[int] = field(default_factory=set)
     instruction: str = ""
     web_page_opened: bool = False  # set by open_web_page in this task
+    launched_apps: set[str] = field(default_factory=set)  # app keys launch_app succeeded for
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(

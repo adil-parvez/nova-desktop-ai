@@ -245,6 +245,22 @@ class AgentEngine:
                                                                  "Reply with one valid JSON action."))
         raise TaskStop("error", f"The AI model kept giving invalid actions ({last_err}).")
 
+    def _missing_requirements(self, rt: RunningTask, ctx: ToolContext, successful: int) -> str:
+        """What the user's request still needs before 'done' may be accepted ('' if nothing)."""
+        from nova.tools.builtin import required_launches, url_in_text
+
+        if successful == 0:
+            return ("No action has been done yet in this task. Do the task with a tool first, "
+                    "or finish with need_user and explain why.")
+        todo = required_launches(rt.instruction, self.settings.allowed_apps) - ctx.launched_apps
+        if todo:
+            app = sorted(todo)[0]
+            return (f"The user asked to open {app}, but launch_app has not succeeded for it. "
+                    f"Call launch_app with app '{app}' (even if it already seems open).")
+        if url_in_text(rt.instruction) and not ctx.web_page_opened:
+            return "The user named a website. Call open_web_page with that address first."
+        return ""
+
     async def _loop(self, rt: RunningTask) -> tuple[str, str]:
         ag = self.settings.agent
         await self._status(rt, "planning")
@@ -270,16 +286,16 @@ class AgentEngine:
             tool, args, thought, expect = await self._next_action(rt, plan, history, observation, note)
             note = None
             if isinstance(tool, Finish):
-                if args.status == "done" and successful_actions == 0:
-                    # A task is never "done" without doing anything (seen on a real PC:
-                    # "Launch Chrome" finished with zero actions because Chrome was open).
+                missing = self._missing_requirements(rt, ctx, successful_actions)
+                if args.status == "done" and missing:
+                    # Never report "done" for work that was not carried out (seen on a real PC:
+                    # "Launch Chrome" finished after only looking at the open windows).
                     early_finishes += 1
-                    if early_finishes >= 2:
-                        return "needs_user", ("NOVA did not carry out any action for this task, "
-                                              "so it cannot confirm it was done. " + args.summary)
-                    history.append(f"#{index} finish -> REJECTED: no action has been done yet in "
-                                   "this task. Do the task with a tool first, or finish with "
-                                   "need_user and explain why.")
+                    if early_finishes >= 3:
+                        return "needs_user", ("NOVA could not confirm the task was done: "
+                                              f"{missing} " + args.summary)
+                    history.append(f"#{index} finish -> REJECTED: {missing}")
+                    note = missing
                     continue
                 status = {"done": "completed", "failed": "failed", "need_user": "needs_user"}[args.status]
                 return status, args.summary
