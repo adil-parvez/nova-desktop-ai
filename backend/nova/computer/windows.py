@@ -162,13 +162,27 @@ def _same_text(seen: str | None, wanted: str) -> bool:
     return norm(seen) == norm(wanted)
 
 
-def _send_vk_combo(*vks: int) -> None:
-    """Press and release virtual keys in order (e.g. ctrl+end)."""
-    user32 = ctypes.windll.user32
-    for vk in vks:
-        user32.keybd_event(vk, 0, 0, 0)
-    for vk in reversed(vks):
-        user32.keybd_event(vk, 0, 0x0002, 0)
+def _caret_to_end(editor) -> None:
+    """Put the caret after the last character, so further typing appends.
+
+    Uses the text pattern (an empty selection at the end of the document); key presses
+    were unreliable here: on Windows 11 Notepad a ctrl+end sent with keybd_event left the
+    caret at the end of the first line, so the next text landed in the wrong place.
+    """
+    try:
+        tp = editor.iface_text
+        rng = tp.DocumentRange
+        rng.MoveEndpointByRange(0, rng, 1)  # Start := End  (TextPatternRangeEndpoint)
+        rng.Select()
+        sel = tp.GetSelection()
+        doc = tp.DocumentRange
+        if sel.Length == 1 and sel.GetElement(0).CompareEndpoints(0, doc, 1) == 0:
+            return  # caret confirmed at the end
+    except Exception:  # noqa: BLE001
+        pass
+    from pywinauto.keyboard import send_keys
+
+    send_keys("^{END}")
 
 
 def _set_dpi_aware() -> None:
@@ -358,7 +372,7 @@ class WindowsComputer:
                         continue
                     time.sleep(0.2)
                     if _same_text(_editor_value(editor), text):
-                        _send_vk_combo(0x11, 0x23)  # ctrl+end: caret after the text
+                        _caret_to_end(editor)
                         return
                 raise AutomationError("The text could not be entered correctly in this window.")
         self._type_letters(text, cancel)

@@ -210,3 +210,35 @@ async def test_no_save_hint_when_not_asked(ctx):
     t, a = reg.parse("type_text", {"text": "hello"})
     r = await t.run(a, ctx)
     assert r.ok and r.verified and "save" not in r.message.lower()
+
+
+async def test_no_browser_launch_for_a_website(ctx):
+    """Found in NOVA's window: 'Open example.com' launched the user's normal Chrome first."""
+    ctx.instruction = "Open example.com and tell me what the page says"
+    r = await risk(ctx, "launch_app", app="chrome")
+    assert r.risk == Risk.DENY and "open_web_page" in r.deny_reason
+    assert (await risk(ctx, "launch_app", app="notepad")).risk == Risk.SAFE
+    ctx.instruction = "Launch Chrome and go to example.com"
+    assert (await risk(ctx, "launch_app", app="chrome")).risk == Risk.SAFE
+    ctx.instruction = "Launch Chrome"
+    assert (await risk(ctx, "launch_app", app="chrome")).risk == Risk.SAFE
+
+
+async def test_closing_foreign_window_explains_it_is_not_needed(ctx):
+    """Found in NOVA's window: 'Open Calculator' tried three times to close Chrome first."""
+    from nova.computer.fake import FakeWindow
+
+    ctx.instruction = "Open Calculator"
+    ctx.fc.windows.append(FakeWindow(handle=999, app="chrome",
+                                     title="Example Domain - Google Chrome"))
+    r = await risk(ctx, "close_window", title_contains="Chrome")
+    assert r.risk == Risk.DENY and "launch_app brings an app to the front" in r.deny_reason
+
+
+def test_api_times_carry_the_time_zone():
+    from datetime import datetime
+
+    from nova.api.app import _iso
+
+    assert _iso(datetime(2026, 12, 19, 11, 23)) == "2026-12-19T11:23:00+00:00"
+    assert _iso(None) is None

@@ -31,6 +31,8 @@ cd desktop; npm install; npm run dev
 
 The ordinary-user installer (`NOVA-Desktop-AI-Setup.exe`) is Phase 5.
 
+`npm install` also downloads the Electron program (about 120 MB, kept in the Electron cache). Closing NOVA's window with X keeps it running in the tray; use **Quit** in the tray menu to exit.
+
 ## Repository layout
 
 | Folder | What it is |

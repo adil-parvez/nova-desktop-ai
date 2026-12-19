@@ -14,6 +14,11 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
+- Fresh setup: `npm install`/`npm ci` now downloads the Electron program (Electron 45 no longer does it by itself, so `npm run dev` failed with "Electron uninstall").
+- After text is set directly, the caret is placed at the end through UI Automation and checked (on Windows 11 Notepad the next text had gone to the end of the first line).
+- History and task times now include the time zone, so they show local time (they were 6 hours behind in UTC+6).
+- Launching a browser for a website is refused; `open_web_page` uses NOVA's own browser (the model had opened the user's normal Chrome first). Refused `close_window` now tells the model closing other windows is never needed (it had tried three times before "Open Calculator").
+- The first "NOVA is controlling your computer" banner now shows the actual step.
 - The backend now exits promptly: the live event stream noticed a closed connection only on the next event, so shutdown could hang (seen on the PC after Ctrl+Break). Graceful shutdown is capped at 5 s, and the desktop app asks the backend to exit through `POST /api/shutdown` before killing it.
 - Saving a file the user did not ask for is refused without asking (the model asked in every PC run).
 - The model is told to keep a page's exact meaning when summarising (a summary had dropped "needing" from "without needing permission").

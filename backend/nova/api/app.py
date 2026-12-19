@@ -11,6 +11,7 @@ import asyncio
 import hmac
 import re
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket
@@ -48,15 +49,25 @@ class ModelIn(BaseModel):
 def _task_dict(row, with_steps: bool = False) -> dict:
     d = {"id": row.id, "instruction": row.instruction, "status": row.status, "plan": row.plan,
          "summary": row.summary, "error": row.error,
-         "created_at": row.created_at.isoformat() if row.created_at else None,
-         "finished_at": row.finished_at.isoformat() if row.finished_at else None}
+         "created_at": _iso(row.created_at),
+         "finished_at": _iso(row.finished_at)}
     if with_steps:
         d["steps"] = [{"id": s.id, "index": s.index, "tool": s.tool, "args": s.args,
                        "reason": s.reason, "status": s.status, "result": s.result,
                        "screenshot": Path(s.screenshot).name if s.screenshot else None,
-                       "started_at": s.started_at.isoformat() if s.started_at else None}
+                       "started_at": _iso(s.started_at)}
                       for s in row.steps]
     return d
+
+
+def _iso(dt: datetime | None) -> str | None:
+    """Timestamps are stored as naive UTC; send them with the zone so the UI shows local
+    time (History was 6 hours behind on a PC in UTC+6)."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.isoformat()
 
 
 def create_app(services: Services, token: str) -> FastAPI:
@@ -271,7 +282,7 @@ def create_app(services: Services, token: str) -> FastAPI:
 
     @app.get("/api/audit", dependencies=[api])
     async def audit(limit: int = Query(200, ge=1, le=2000)):
-        return {"entries": [{"at": r.at.isoformat(), "task_id": r.task_id, "kind": r.kind,
+        return {"entries": [{"at": _iso(r.at), "task_id": r.task_id, "kind": r.kind,
                              "detail": r.detail} for r in s.db.audit_entries(limit)]}
 
     # ------------------------------------------------------------ events

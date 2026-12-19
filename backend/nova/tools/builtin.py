@@ -35,6 +35,9 @@ async def _dialog_in_front(ctx: ToolContext) -> bool:
     return is_file_dialog(await ctx.auto(ctx.computer.apps.foreground))
 
 
+BROWSER_APPS = {"chrome", "edge"}
+
+
 def _is_browser(title: str) -> bool:
     return any(APPS[k].matches(title) for k in ("chrome", "edge"))
 
@@ -101,6 +104,12 @@ class LaunchApp(Tool):
         spec = find_app(a.app, ctx.settings.allowed_apps)
         if spec is None:
             return _deny(self.describe(a), f"'{a.app}' is not in the list of apps NOVA may open.")
+        if (spec.key in BROWSER_APPS and url_in_text(ctx.instruction)
+                and spec.key not in required_launches(ctx.instruction, ctx.settings.allowed_apps)):
+            # Found in NOVA's own window: "Open example.com" made the model launch the
+            # user's normal Chrome first, which then sat in front of later tasks.
+            return _deny(self.describe(a), "Do not launch a browser for a website. "
+                                           "open_web_page opens it in NOVA's own browser.")
         return Assessment(risk=Risk.SAFE, description=f"Open {spec.display}")
 
     async def run(self, a, ctx):
@@ -180,7 +189,9 @@ class CloseWindow(Tool):
         target = matches[-1]
         if target.handle not in ctx.opened_windows and "close" not in ctx.instruction.lower():
             return _deny(self.describe(a), f"'{target.title}' is not a window NOVA opened, and "
-                                           "the user did not ask to close windows. Leave it open.")
+                                           "the user did not ask to close windows. Leave it open. "
+                                           "Other windows never need closing: launch_app brings "
+                                           "an app to the front.")
         return Assessment(risk=Risk.CONFIRM, description=(
             f"Close the window '{target.title}'. Unsaved work in it may be lost."))
 

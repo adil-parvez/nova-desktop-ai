@@ -6,6 +6,7 @@ export const STOP_HOTKEY = 'Control+Alt+Escape'
 
 let mainWindow: BrowserWindow | null = null
 let overlay: BrowserWindow | null = null
+let overlayText = 'NOVA is working'
 let tray: Tray | null = null
 let quitting = false
 
@@ -86,7 +87,11 @@ function showOverlay(description: string): void {
     if (target.url) overlay.loadURL(target.url)
     else overlay.loadFile(target.file!)
     overlay.on('closed', () => (overlay = null))
+    // The first text was sent before the page had loaded, so the first banner only
+    // said "NOVA is working". Re-send the latest text once the page is ready.
+    overlay.webContents.on('did-finish-load', () => overlay?.webContents.send('nova:overlay-text', overlayText))
   }
+  overlayText = description
   overlay.webContents.send('nova:overlay-text', description)
   overlay.showInactive()
 }

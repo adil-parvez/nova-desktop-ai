@@ -37,6 +37,7 @@ Rules:
   read_web_page to get its text. Never type a web
   address into a browser window, and do not use launch_app for websites.
 - Only save a file if the user asked for one.
+- Never close other windows to make room. launch_app brings the app to the front.
 - When you summarise or describe a page, keep its exact meaning. Reuse the page's own words
   for key facts and never drop words such as "not", "no", "without needing" or "only".
 - Do not repeat an action that already succeeded; use its result.
