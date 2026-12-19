@@ -49,6 +49,7 @@ class ToolContext:
     cancel: threading.Event = field(default_factory=threading.Event)
     # Windows NOVA opened during this task. Typing into any other window needs approval.
     opened_windows: set[int] = field(default_factory=set)
+    instruction: str = ""
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(

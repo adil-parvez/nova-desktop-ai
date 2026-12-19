@@ -59,7 +59,10 @@ def _cleanup(wc):
             continue
         try:
             wc.focus_handle(h)
-            if "notepad" in open_now[h].title.lower():
+            from nova.computer.apps import is_blank_document
+            # Only empty unsaved test tabs; emptying a saved file would mark it modified
+            # and leave a "save changes?" prompt behind.
+            if "notepad" in open_now[h].title.lower() and is_blank_document(open_now[h].title):
                 wc.press_keys(["ctrl", "a"])
                 wc.press_keys(["backspace"])
             wc.close(h)
@@ -69,7 +72,7 @@ def _cleanup(wc):
 
 def test_notepad_type_and_save(wc, tmp_path):
     w = _launch(wc, "notepad")
-    assert "notepad" in w.title.lower()
+    assert "notepad" in w.title.lower() and w.nova_opened
     assert wc.foreground().handle == w.handle
     wc.type_text("Hello from NOVA. 123 {braces} + plus", threading.Event())
     time.sleep(0.5)

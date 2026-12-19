@@ -169,41 +169,55 @@ class WindowsComputer:
             raise AutomationError(f"{spec.display} does not seem to be installed.")
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([exe], close_fds=True, creationflags=flags,
+        subprocess.Popen([exe, *spec.launch_args], close_fds=True, creationflags=flags,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + timeout_s
-        candidate = None
+        start = time.monotonic()
+        deadline = start + timeout_s
+        new_window = None
+        existing = None
         while time.monotonic() < deadline:
             for w in self.list_windows():
                 if spec.matches(w.title, w.class_name):
                     if w.handle not in before:
-                        candidate = w
+                        new_window = w
                         break
-                    candidate = candidate or w  # app was already open (single-instance apps)
-            if candidate and candidate.handle not in before:
+                    existing = existing or w
+            if new_window:
+                break
+            # A single-instance app that was already open will not make a new window;
+            # do not wait the full timeout for one.
+            if existing and time.monotonic() - start > 5:
                 break
             time.sleep(0.3)
+        candidate = new_window or existing
         if candidate is None:
             raise AutomationError(f"{spec.display} did not open a window within {timeout_s:.0f} s.")
         info = self.focus_handle(candidate.handle)
-        if spec.new_document_keys and not is_blank_document(info.title):
-            # The app reopened an existing document (Windows 11 Notepad restores tabs).
-            # Never work in the user's document: open a new blank one.
-            send_keys_keys = keys_to_send_keys(list(spec.new_document_keys))
+        owned = new_window is not None
+        if spec.new_document_keys and (not owned or not is_blank_document(info.title)):
+            # The app reused a window that may hold the user's documents (Windows 11
+            # Notepad adds tabs to an open window and restores old ones). Always open a
+            # new blank document, even if the current one looks blank: an unsaved
+            # "Untitled" tab can be the user's own note.
             from pywinauto.keyboard import send_keys
 
-            send_keys(send_keys_keys)
+            old_title = info.title
+            send_keys(keys_to_send_keys(list(spec.new_document_keys)))
             end = time.monotonic() + 5
+            ok = False
             while time.monotonic() < end:
                 time.sleep(0.3)
-                info = self.foreground() or info
-                if info.handle == candidate.handle and is_blank_document(info.title):
+                fg = self.foreground()
+                if fg and fg.handle == candidate.handle and is_blank_document(fg.title) and \
+                        not self._document_text(candidate.handle).strip():
+                    info, ok = fg, True
                     break
-            if not is_blank_document(info.title):
+            if not ok:
                 raise AutomationError(
-                    f"{spec.display} opened an existing document ('{info.title}') and NOVA could "
+                    f"{spec.display} opened an existing document ('{old_title}') and NOVA could "
                     "not open a new blank one, so it stopped to protect your file.")
-        return info
+            owned = True  # NOVA created this blank document
+        return info.model_copy(update={"nova_opened": owned})
 
     def focus_handle(self, handle: int) -> WindowInfo:
         w = self._wrapper(handle)
@@ -257,6 +271,22 @@ class WindowsComputer:
             ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
             x, y = pt.x, pt.y
         mouse.scroll(coords=(x, y), wheel_dist=clicks)
+
+    def _document_text(self, handle: int) -> str:
+        """Text of the main editing area only (not buttons, menus or tab names)."""
+        w = self._wrapper(handle)
+        for ct in ("Document", "Edit"):
+            for el in w.descendants(control_type=ct):
+                try:
+                    if not el.is_visible():
+                        continue
+                    return el.iface_value.CurrentValue or ""
+                except Exception:  # noqa: BLE001
+                    try:
+                        return el.window_text() or ""
+                    except Exception:  # noqa: BLE001
+                        continue
+        return ""
 
     # ---- ScreenReader ----
     def window_text(self, handle: int, char_budget: int) -> str:

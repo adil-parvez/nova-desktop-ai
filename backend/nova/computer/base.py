@@ -23,6 +23,9 @@ class WindowInfo(BaseModel):
     process: str = ""
     class_name: str = ""
     focused: bool = False
+    # Set by launch(): True only if NOVA opened this window (or a new blank document
+    # in it). An app that was already open returns the user's window with False.
+    nova_opened: bool = False
 
 
 class Rect(BaseModel):

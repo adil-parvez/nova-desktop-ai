@@ -91,7 +91,7 @@ async def test_multi_step_workflow(make_services, approved):
         act("save_file", path=str(target)),
         finish("Saved a note about example.com."),
     ])
-    t = await run_to_end(svc, f"Summarise example.com into {target}")
+    t = await run_to_end(svc, f"Summarise example.com and save it into {target}")
     assert t.status == "completed" and "examples" in target.read_text()
 
 
@@ -189,14 +189,14 @@ async def test_app_fails_to_launch(make_services):
 
 
 async def test_max_actions_limit(make_services):
-    svc, _, _ = make_services([plan("loop")] + [act("list_windows")] * 5)
+    svc, _, _ = make_services([plan("loop")] + [act("list_windows"), act("read_window")] * 3)
     svc.settings.agent.max_actions = 4
     t = await run_to_end(svc, "loop")
     assert t.status == "failed" and "limit of 4 actions" in t.error and len(t.steps) == 4
 
 
 async def test_task_timeout(make_services):
-    prov = ScriptedProvider([plan("x")] + [act("list_windows")] * 50, delay=0.05)
+    prov = ScriptedProvider([plan("x")] + [act("list_windows"), act("read_window")] * 25, delay=0.05)
     svc, _, _ = make_services(provider=prov)
     svc.settings.agent.task_timeout_s = 0.3
     t = await run_to_end(svc, "x")
@@ -277,3 +277,39 @@ async def test_other_models_unloaded_before_task(make_services):
     svc, _, _ = make_services(provider=prov)
     await run_to_end(svc, "x")
     assert prov.unloaded == ["gemma3:4b"]
+
+
+
+# ----------------------------------------------------------------- user's own windows
+async def test_users_open_chrome_is_never_adopted(make_services):
+    """Regression: on the user's PC, 'launch Chrome' returned their own Chrome window and
+    NOVA typed a web address into it without asking."""
+    svc, fc, prov = make_services([
+        plan("Open Chrome", "Go to example.com"),
+        act("launch_app", app="chrome"),
+        act("type_text", text="example.com"),
+        act("type_text", text="hello"),
+        finish("Could not continue.", status="failed"),
+    ], fake_kw={"already_open": {"chrome": "Claude - Google Chrome"}})
+    t = await run_to_end(svc, "Launch Chrome and go to example.com", approve=False)
+    user_chrome = next(w for w in fc.windows if w.title == "Claude - Google Chrome")
+    assert user_chrome.text == ""                     # nothing was typed into it
+    assert "already open" in t.steps[0].result
+    assert t.steps[1].status == "blocked"             # web address typing is refused
+    assert t.steps[2].status == "denied"              # other typing needed approval
+
+
+async def test_repeated_identical_action_is_blocked(make_services):
+    svc, _, _ = make_services([plan("x")] + [act("list_windows")] * 3 + [finish()])
+    t = await run_to_end(svc, "x")
+    assert [s.status for s in t.steps] == ["done", "done", "blocked"]
+    assert "already done twice" in t.steps[2].result
+
+
+async def test_unrequested_save_asks_first(make_services, approved):
+    target = approved / "x.txt"
+    svc, _, _ = make_services([plan("type"), act("launch_app", app="notepad"),
+                               act("type_text", text="hi"), act("save_file", path=str(target)),
+                               finish()])
+    t = await run_to_end(svc, "Open Notepad and type hi", approve=False)
+    assert t.steps[2].status == "denied" and not target.exists()

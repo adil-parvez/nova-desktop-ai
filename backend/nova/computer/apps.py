@@ -19,6 +19,8 @@ class AppSpec:
     # Shortcut that opens a new blank document, for apps that reopen old documents
     # on launch (Windows 11 Notepad restores previous tabs).
     new_document_keys: tuple[str, ...] = ()
+    # Extra command-line arguments, e.g. ask a browser for a new window.
+    launch_args: tuple[str, ...] = ()
 
     def matches(self, title: str, class_name: str = "") -> bool:
         if self.class_name and class_name == self.class_name:
@@ -38,9 +40,9 @@ APPS: dict[str, AppSpec] = {
                 new_document_keys=("ctrl", "n")),
         AppSpec("calculator", "Calculator", ("calc.exe",), r"^calculator$", aliases=("calc",)),
         AppSpec("chrome", "Google Chrome", ("chrome.exe",), r"google chrome$",
-                aliases=("google chrome",)),
+                aliases=("google chrome",), launch_args=("--new-window",)),
         AppSpec("edge", "Microsoft Edge", ("msedge.exe",), r"microsoft\s*edge$",
-                aliases=("microsoft edge", "msedge")),
+                aliases=("microsoft edge", "msedge"), launch_args=("--new-window",)),
         AppSpec("explorer", "File Explorer", ("explorer.exe",), r"file explorer$",
                 class_name="CabinetWClass", aliases=("file explorer", "files")),
     ]

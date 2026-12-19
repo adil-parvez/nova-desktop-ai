@@ -40,8 +40,9 @@ class ModelSettings(BaseModel):
 
 class AgentSettings(BaseModel):
     max_actions: int = Field(25, ge=1, le=200)
-    task_timeout_s: float = Field(300.0, ge=10, le=3600)
+    task_timeout_s: float = Field(600.0, ge=10, le=3600)
     action_timeout_s: float = Field(30.0, ge=1, le=600)
+    approval_timeout_s: float = Field(600.0, ge=1, le=3600)
     max_consecutive_failures: int = Field(3, ge=1, le=20)
     max_invalid_model_replies: int = Field(3, ge=1, le=10)
     history_steps_in_prompt: int = Field(6, ge=1, le=30)

@@ -103,7 +103,8 @@ class AgentEngine:
         return ToolContext(task_id=rt.id, computer=self.computer, automation=self.automation,
                            browser=self.browser, browser_runner=self.browser_runner,
                            settings=self.settings, folders=FolderGuard(self.db.list_folders()),
-                           data_dir=self.data_dir, cancel=rt.cancel)
+                           data_dir=self.data_dir, cancel=rt.cancel,
+                           instruction=rt.instruction)
 
     async def _run(self, rt: RunningTask) -> None:
         summary, status, error = "", "error", None
@@ -274,9 +275,7 @@ class AgentEngine:
             signature = (tool.name, args.model_dump_json())
             repeats = repeats + 1 if signature == last_signature else 0
             last_signature = signature
-            if repeats >= 2:
-                note = ("You have chosen the same action three times. Choose something different, "
-                        "or finish.")
+            repeat_block = repeats >= 2
 
             try:
                 assessment = await tool.assess(args, ctx)
@@ -287,6 +286,12 @@ class AgentEngine:
             self.db.audit("tool.proposed", {"tool": tool.name, "args": args.model_dump(),
                                             "risk": assessment.risk.value,
                                             "description": assessment.description}, rt.id)
+            if repeat_block:
+                from nova.tools.base import Assessment
+                assessment = Assessment(
+                    risk=Risk.DENY, description=assessment.description,
+                    deny_reason="This exact action was already done twice. Use the earlier "
+                                "result, choose a different action, or finish.")
             step_id = self.db.add_step(rt.id, index, tool.name, args.model_dump(), thought)
             step_evt = {"task_id": rt.id, "step_id": step_id, "index": index, "tool": tool.name,
                         "args": args.model_dump(), "description": assessment.description,
@@ -309,7 +314,8 @@ class AgentEngine:
                 await self.bus.publish("step.started", {**step_evt, "status": "awaiting_approval"})
                 await self._status(rt, "awaiting_approval")
                 decision = await self.approvals.request(rt.id, tool.name, args.model_dump(),
-                                                        assessment.description, thought)
+                                                        assessment.description, thought,
+                                                        timeout_s=ag.approval_timeout_s)
                 self.db.audit("approval." + decision, {"tool": tool.name,
                                                        "description": assessment.description}, rt.id)
                 if decision == "cancelled" or rt.cancel.is_set():

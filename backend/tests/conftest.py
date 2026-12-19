@@ -108,5 +108,6 @@ def make_services(tmp_path: Path, approved: Path):
                              db_path=":memory:")
         svc.db.add_folder(str(approved.resolve()))
         svc.settings.agent.action_timeout_s = 5
+        svc.settings.agent.approval_timeout_s = 3
         return svc, fc, prov
     return _make

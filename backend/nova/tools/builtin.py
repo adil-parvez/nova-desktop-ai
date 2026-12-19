@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from typing import Literal
 
@@ -32,6 +33,17 @@ def _deny(desc: str, reason: str) -> Assessment:
 
 async def _dialog_in_front(ctx: ToolContext) -> bool:
     return is_file_dialog(await ctx.auto(ctx.computer.apps.foreground))
+
+
+def _is_browser(title: str) -> bool:
+    return any(APPS[k].matches(title) for k in ("chrome", "edge"))
+
+
+_URLISH = re.compile(r"^\s*(https?://)?([a-z0-9-]+\.)+[a-z]{2,}(/\S*)?\s*$", re.I)
+
+
+def _looks_like_url(text: str) -> bool:
+    return bool(_URLISH.match(text))
 
 
 async def _foreign_window(ctx: ToolContext):
@@ -63,12 +75,18 @@ class LaunchApp(Tool):
         spec = find_app(a.app, ctx.settings.allowed_apps)
         assert spec is not None
         w = await ctx.auto(ctx.computer.apps.launch, spec.key, 20.0, timeout_s=30.0)
-        ctx.opened_windows.add(w.handle)
         fg = await ctx.auto(ctx.computer.apps.foreground)
         ok = spec.matches(w.title, w.class_name)
+        msg = f"{spec.display} is open: window '{w.title}'."
+        if w.nova_opened:
+            ctx.opened_windows.add(w.handle)
+        else:
+            # Never adopt the user's own window: typing or clicking there needs approval.
+            msg += (" This window was already open (the user's own), so NOVA did not open a "
+                    "new one. Do not type in it. For websites use open_web_page instead.")
         return ToolResult(ok=ok, verified=ok and fg is not None and fg.handle == w.handle,
-                          message=f"{spec.display} is open: window '{w.title}'.",
-                          data={"handle": w.handle, "title": w.title})
+                          message=msg, data={"handle": w.handle, "title": w.title,
+                                             "nova_opened": w.nova_opened})
 
 
 class ListWindows(Tool):
@@ -148,6 +166,10 @@ class TypeText(Tool):
         if await _dialog_in_front(ctx):
             return _deny(self.describe(a),
                          "A file dialog is open. Use save_file to choose where to save.")
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is not None and _is_browser(fg.title) and _looks_like_url(a.text):
+            return _deny(self.describe(a), "Do not type web addresses into a browser window. "
+                                           "Use open_web_page.")
         foreign = await _foreign_window(ctx)
         if foreign is not None:
             return Assessment(risk=Risk.CONFIRM, description=(
@@ -277,6 +299,10 @@ class ClickControl(Tool):
         if _sensitive(a.name):
             return Assessment(risk=Risk.CONFIRM,
                               description=f"Click '{a.name}' (may change or send something)")
+        foreign = await _foreign_window(ctx)
+        if foreign is not None:
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"Click '{a.name}' in '{foreign.title}', a window NOVA did not open"))
         return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
     async def run(self, a, ctx):
@@ -369,6 +395,11 @@ class TakeScreenshot(Tool):
 
 
 # ---------------------------------------------------------------- files
+def _asked_to_save(instruction: str) -> bool:
+    t = instruction.lower()
+    return any(w in t for w in ("save", "file", ".txt", "write it to", "store"))
+
+
 class SaveFile(Tool):
     name = "save_file"
     summary = "Save the document in the window in front to a full file path in an approved folder."
@@ -386,6 +417,9 @@ class SaveFile(Tool):
             return _deny(self.describe(a), str(e))
         if p.exists():
             return Assessment(risk=Risk.CONFIRM, description=f"Replace the existing file {p}")
+        if not _asked_to_save(ctx.instruction):
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"Save the document as {p} (you did not ask NOVA to save a file)"))
         return Assessment(risk=Risk.SAFE, description=f"Save the document as {p}")
 
     async def run(self, a, ctx):

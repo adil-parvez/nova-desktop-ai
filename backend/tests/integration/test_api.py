@@ -89,7 +89,7 @@ def test_task_lifecycle_with_events(client_for, approved):
     with c:
         with c.websocket_connect(f"/api/events?token={TOKEN}") as ws:
             assert ws.receive_json()["type"] == "hello"
-            tid = c.post("/api/tasks", headers=H, json={"instruction": "write hi"}).json()["id"]
+            tid = c.post("/api/tasks", headers=H, json={"instruction": "write hi and save it"}).json()["id"]
             types = []
             while "task.finished" not in types:
                 types.append(ws.receive_json()["type"])

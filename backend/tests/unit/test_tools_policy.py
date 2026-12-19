@@ -16,7 +16,8 @@ def ctx(approved, tmp_path):
     computer, fc = fake_backend()
     c = ToolContext(task_id="t", computer=computer, automation=ThreadRunner("t"),
                     browser=FakeBrowser(), browser_runner=ThreadRunner("b"),
-                    settings=AppSettings(), folders=FolderGuard([str(approved)]), data_dir=tmp_path)
+                    settings=AppSettings(), folders=FolderGuard([str(approved)]), data_dir=tmp_path,
+                    instruction="type a note and save it")
     c.fc = fc  # type: ignore[attr-defined]
     return c
 
@@ -157,3 +158,22 @@ def test_blank_document_titles():
     assert is_blank_document("*Untitled - Notepad")
     assert not is_blank_document("nova-test.txt - Notepad")
     assert not is_blank_document("*shopping.txt - Notepad")
+
+
+async def test_unrequested_save_needs_approval(ctx, approved):
+    ctx.instruction = "Open Notepad and type hello"
+    r = await risk(ctx, "save_file", path=str(approved / "a.txt"))
+    assert r.risk == Risk.CONFIRM and "did not ask" in r.description
+
+
+async def test_web_address_cannot_be_typed_into_browser(ctx):
+    w = await ctx.auto(ctx.fc.launch, "edge", 5)
+    ctx.opened_windows.add(w.handle)
+    r = await risk(ctx, "type_text", text="example.com")
+    assert r.risk == Risk.DENY and "open_web_page" in r.deny_reason
+    assert (await risk(ctx, "type_text", text="hello world")).risk == Risk.SAFE
+
+
+async def test_click_in_foreign_window_needs_approval(ctx):
+    await ctx.auto(ctx.fc.launch, "calculator", 5)
+    assert (await risk(ctx, "click_control", name="Two")).risk == Risk.CONFIRM

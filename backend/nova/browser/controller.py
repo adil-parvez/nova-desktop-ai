@@ -77,14 +77,31 @@ class PlaywrightBrowser:
         return self._page
 
     def open(self, url: str) -> PageText:
+        target = normalise_url(url)
         page = self._ensure()
-        page.goto(normalise_url(url), wait_until="domcontentloaded", timeout=30000)
+        try:
+            page.goto(target, wait_until="domcontentloaded", timeout=30000)
+        except Exception as e:  # noqa: BLE001
+            if "closed" not in str(e).lower():
+                raise AutomationError(f"Could not open {target}: {e}") from e
+            self._page = self._ctx = None  # browser was closed; start a new one once
+            page = self._ensure()
+            page.goto(target, wait_until="domcontentloaded", timeout=30000)
         return PageText(url=page.url, title=page.title(), text="")
 
     def read(self, char_budget: int) -> PageText:
         if self._page is None or self._page.is_closed():
             raise AutomationError("No NOVA browser window is open. Open a web page first.")
-        text = self._page.inner_text("body", timeout=10000)
+        try:
+            text = self._page.inner_text("body", timeout=10000)
+        except Exception as e:  # noqa: BLE001
+            if "closed" in str(e).lower():
+                # The user (or a crash) closed NOVA's browser. Reset so the next
+                # open_web_page starts a fresh one.
+                self._page = self._ctx = None
+                raise AutomationError("NOVA's browser window was closed. Open the page again "
+                                      "with open_web_page.") from e
+            raise AutomationError(f"Could not read the page: {e}") from e
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         return PageText(url=self._page.url, title=self._page.title(),
                         text="\n".join(lines)[:char_budget])

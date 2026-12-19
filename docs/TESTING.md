@@ -29,7 +29,24 @@ Real-model timings (CPU only): model load 3.6 s; planning 20.2 s; each step 13 t
 
 **Safety bug found on this PC:** Windows 11 Notepad reopens previous tabs. NOVA typed into a reopened tab instead of a new document, and Ctrl+S saved over that file without any check. In addition, the desktop tests closed every Notepad window and discarded one unsaved user note (recovered from a backup). Fixed in the next commit: a new blank document is opened when an app reopens an old one, saving always goes through Save As, typing or editing in a window NOVA did not open needs approval, and the desktop tests are opt-in (`NOVA_ALLOW_DESKTOP_TESTS=1`), refuse to start while Notepad or Calculator is open, and clean up only their own windows. Windows CI with these fixes: 89 passed, 5 of 5 desktop tests passed (including "launching Notepad again gives a blank document and never changes the saved file"), desktop tests pass on Windows. A re-run on the user's PC is pending.
 
-Still not tested anywhere: the real model controlling real Windows apps through the NOVA app (the real-model test used the simulated desktop).
+### Real model on real apps, user's PC (commit 5101258), 2026-12-19
+
+All automated tests passed on the PC (89 backend, 5 of 5 Windows desktop, 13 desktop). Then the 8 acceptance tasks were sent to NOVA's API with qwen3:4b controlling the real desktop:
+
+| Task | Result | Time |
+|---|---|---|
+| Open Notepad | worked | 58 s |
+| Type a sentence in Notepad | text right, but saved a file nobody asked for | 95 s |
+| Type and save to an approved folder | worked, contents correct | 113 s |
+| Open Calculator | worked | 37 s |
+| Launch Chrome | reported the user's existing Chrome window instead of a new one | 60 s |
+| Go to example.com | worked after 3 approvals were denied | 184 s |
+| Say what example.com says | **failed** (timeout); typed into the user's own Chrome window without approval | 301 s |
+| Read page, write and save a summary | file saved, summary inaccurate, timed out | 300 s |
+
+Result: 5 of 8 passed. **Phase 1 not accepted.** The run found a safety bug (the user's Chrome window was adopted as NOVA's) and several weaknesses of the 4B model (wrong tool choice for web tasks, repeated reads, an inaccurate summary). 51 model calls: planning 3 to 12 s, steps 13 to 52 s (typically about 20 s). Ollama peaked at about 4.4 GB, and available RAM fell to about 0.7 GB with Chrome open.
+
+Fixes in the following commit, each with a regression test: never adopt an already-open window; browsers launched with a new window; web addresses can't be typed into browsers; browser reopens if closed; third identical action blocked; unrequested saves need approval; 10-minute task limit. Re-run on the user's PC pending.
 
 ### Linux container results
 

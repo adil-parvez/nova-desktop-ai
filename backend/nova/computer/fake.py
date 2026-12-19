@@ -38,7 +38,8 @@ class FakeWindow:
 
 
 class FakeComputer:
-    def __init__(self, *, unresponsive_apps: set[str] | None = None, launch_fails: set[str] = ()):  # type: ignore[assignment]
+    def __init__(self, *, unresponsive_apps: set[str] | None = None, launch_fails: set[str] = (),  # type: ignore[assignment]
+                 already_open: dict[str, str] | None = None):
         self.windows: list[FakeWindow] = []
         self.focused: int | None = None
         self._ids = itertools.count(1000)
@@ -46,6 +47,10 @@ class FakeComputer:
         self.unresponsive_apps = unresponsive_apps or set()
         self.launch_fails = set(launch_fails)
         self.log: list[str] = []
+        # Apps the "user" already has open and that reuse their window (like Chrome).
+        for app, title in (already_open or {}).items():
+            self.windows.append(FakeWindow(handle=next(self._ids), app=app, title=title))
+            self.focused = self.windows[-1].handle
 
     # ---- helpers ----
     def _win(self, handle: int) -> FakeWindow:
@@ -68,6 +73,10 @@ class FakeComputer:
             if app in self.launch_fails:
                 raise AutomationError(f"{app} did not open a window within {timeout_s:.0f} s.")
             spec = APPS[app]
+            existing = next((w for w in self.windows if w.app == app and app == "chrome"), None)
+            if existing is not None:  # single-instance: returns the user's window
+                self.focused = existing.handle
+                return self._info(existing).model_copy(update={"nova_opened": False})
             title = {"notepad": "Untitled - Notepad", "chrome": "New Tab - Google Chrome",
                      "edge": "New tab - Microsoft Edge", "explorer": "Home - File Explorer"}.get(
                          app, spec.display)
@@ -81,7 +90,7 @@ class FakeComputer:
                                    "Clear"])]
             self.windows.append(w)
             self.focused = w.handle
-            return self._info(w)
+            return self._info(w).model_copy(update={"nova_opened": True})
 
     def list_windows(self) -> list[WindowInfo]:
         with self.lock:

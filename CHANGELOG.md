@@ -14,6 +14,12 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
+- **Safety:** "launch Chrome" with the user's Chrome already open returned the user's own window and NOVA treated it as its own, so it typed a web address into it without asking (found on the user's PC). Now only windows NOVA really opened count as NOVA's; browsers are asked for a new window; an already-open window is reported as the user's, and typing, editing keys or clicking in it needs approval. Single-instance apps no longer make NOVA wait 20 s.
+- Typing a web address into any browser window is refused; the model is told to use `open_web_page`.
+- NOVA's browser window reopens if it was closed.
+- The same action with the same arguments is blocked the third time.
+- Saving a file the user did not ask for needs approval.
+- Default task time limit raised to 10 minutes (steps take about 20 s on CPU); approvals time out after 10 minutes.
 - **Safety:** on Windows 11, Notepad reopens old tabs, so NOVA could type into an existing document and Ctrl+S saved over it without asking (found on the user's PC). NOVA now opens a new blank document when an app reopens an old one, always saves with Save As (so folder and overwrite checks apply), and asks before typing or editing in any window it did not open in the current task. Switching tabs with Ctrl+Tab now needs approval.
 - **Test safety:** the Windows desktop tests closed every Notepad window and discarded an unsaved user note (recovered from backup). They now run only with NOVA_ALLOW_DESKTOP_TESTS=1, refuse to start while Notepad or Calculator is open, and only clean up windows they opened.
 - Process-cleanup test used a Linux-only command; it now works on Windows too.
