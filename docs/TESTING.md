@@ -4,7 +4,9 @@
 
 See [DEVELOPMENT.md](DEVELOPMENT.md#checks). Markers: `windows` (real Windows desktop), `ollama` (real model).
 
-## Phase 1 test report (2026-12-19, in progress)
+## Phase 1 test report (2026-12-19): accepted
+
+Phase 1 was accepted by the user on 2026-12-19 with a note that AI-written summaries need checking: all 8 MVP tasks were carried out in two runs in a row on the user's PC (commit a25143d), with the task h summary changing the meaning in both runs. Report: https://claude.ai/artifact/BcEeQDGqBGDQLEsqQaPKko
 
 ### Windows CI (GitHub Actions, image windows-2025-vs2026)
 

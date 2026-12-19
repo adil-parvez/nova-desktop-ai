@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased): Phase 1 MVP
+## 0.1.0 (2026-12-19): Phase 1 MVP, accepted
 
 ### Added
 - Python backend: FastAPI on 127.0.0.1 with per-launch token, WebSocket live events, SQLite storage (tasks, steps, settings, approved folders, audit log).
