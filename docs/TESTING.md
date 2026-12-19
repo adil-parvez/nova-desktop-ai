@@ -14,6 +14,23 @@ The first two Windows runs found one real problem: the runner has the classic Ca
 
 Windows Server is not Windows 10/11, and the CI runner has no Ollama, so the acceptance run on a real PC is still required.
 
+### User's PC (Windows 11 Pro, Intel i5-12400, 15.7 GB RAM, no GPU), 2026-12-19
+
+Run at commit 719813f, before the safety fixes below.
+
+| Check | Result |
+|---|---|
+| Backend suite (`uv run pytest -q`) | 91 passed, 2 skipped |
+| Windows desktop tests | 4 of 5 passed; 1 failed and exposed the Notepad bug below |
+| Real model end to end (`test_real_ollama.py`, qwen3:4b, simulated desktop) | passed: 3 actions, 86.6 s total |
+| Desktop build and tests | build OK; 12 of 13 passed (the failure used a Linux-only command, now fixed) |
+
+Real-model timings (CPU only): model load 3.6 s; planning 20.2 s; each step 13 to 22 s (prompts 770 to 930 tokens, replies 120 to 250 tokens). Peak memory: Ollama about 4.0 GB, backend about 90 MB. Free RAM fell to about 1.4 GB with Chrome open, so 16 GB is tight when other heavy apps run.
+
+**Safety bug found on this PC:** Windows 11 Notepad reopens previous tabs. NOVA typed into a reopened tab instead of a new document, and Ctrl+S saved over that file without any check. In addition, the desktop tests closed every Notepad window and discarded one unsaved user note (recovered from a backup). Fixed in the next commit: a new blank document is opened when an app reopens an old one, saving always goes through Save As, typing or editing in a window NOVA did not open needs approval, and the desktop tests are opt-in (`NOVA_ALLOW_DESKTOP_TESTS=1`), refuse to start while Notepad or Calculator is open, and clean up only their own windows. Windows CI with these fixes: 89 passed, 5 of 5 desktop tests passed (including "launching Notepad again gives a blank document and never changes the saved file"), desktop tests pass on Windows. A re-run on the user's PC is pending.
+
+Still not tested anywhere: the real model controlling real Windows apps through the NOVA app (the real-model test used the simulated desktop).
+
 ### Linux container results
 
 Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. These do not prove real Qwen3 behaviour.
@@ -70,7 +87,7 @@ Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 
 
 ### Performance
 
-Not measured yet: needs Ollama. `test_real_ollama.py` prints model load time, per-call time and token counts; results will be recorded here.
+See the user's PC section above.
 
 ### Still to do for Phase 1 acceptance
 
