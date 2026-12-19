@@ -84,6 +84,45 @@ def control_synonyms(name: str) -> set[str]:
     return {n}
 
 
+def _send_unicode(chunk: str) -> None:
+    import ctypes.wintypes as wt
+
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, INPUT_KEYBOARD = 0x0002, 0x0004, 1
+    VK_RETURN, VK_TAB = 0x0D, 0x09
+    ULONG_PTR = ctypes.c_size_t
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                    ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class _U(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+    events: list[INPUT] = []
+    for ch in chunk:
+        if ch in "\n\t":
+            vk = VK_RETURN if ch == "\n" else VK_TAB
+            for flags in (0, KEYEVENTF_KEYUP):
+                events.append(INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(vk, 0, flags, 0, 0))))
+            continue
+        units = ch.encode("utf-16-le")
+        for j in range(0, len(units), 2):  # surrogate pairs become two events
+            code = int.from_bytes(units[j:j + 2], "little")
+            for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+                events.append(INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(0, code, flags, 0, 0))))
+    arr = (INPUT * len(events))(*events)
+    sent = ctypes.windll.user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
+    if sent != len(events):
+        raise AutomationError("Windows blocked the typing (the window may belong to an admin app).")
+
+
 def _set_dpi_aware() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
@@ -242,14 +281,17 @@ class WindowsComputer:
 
     # ---- InputController ----
     def type_text(self, text: str, cancel: threading.Event) -> None:
-        from pywinauto.keyboard import send_keys
-
-        # Chunked so Stop takes effect within one chunk.
+        # Unicode key events (KEYEVENTF_UNICODE) sent in one SendInput batch per chunk.
+        # Unlike per-key virtual-key typing, this does not depend on the keyboard layout
+        # or on held modifier keys, and a batch is not interleaved with other input,
+        # which avoids dropped or repeated letters under heavy CPU load (seen on a real
+        # PC: "domain" typed as "aaaain"). Chunked so Stop takes effect within 20 chars.
+        text = text.replace("\r\n", "\n")
         for i in range(0, len(text), 20):
             if cancel.is_set():
                 raise Cancelled()
-            chunk = _escape_text(text[i:i + 20]).replace("\n", "{ENTER}").replace("\t", "{TAB}")
-            send_keys(chunk, with_spaces=True, pause=0.01)
+            _send_unicode(text[i:i + 20])
+            time.sleep(0.03)
 
     def press_keys(self, keys: list[str]) -> None:
         from pywinauto.keyboard import send_keys

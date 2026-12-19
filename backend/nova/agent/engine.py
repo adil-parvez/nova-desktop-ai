@@ -138,11 +138,20 @@ class AgentEngine:
     async def _chat(self, messages: list[ChatMessage], schema: dict, *, plan: bool) -> dict:
         ms = self.settings.model
         t0 = time.monotonic()
-        res = await self.models.provider.chat_json(
-            ms.reasoning_model, messages, schema,
-            temperature=ms.temperature_plan if plan else ms.temperature_step,
-            num_ctx=ms.num_ctx, think=ms.think_for_planning and plan,
-            keep_alive=self.models.keep_alive, num_thread=ms.num_thread)
+        kwargs = dict(temperature=ms.temperature_plan if plan else ms.temperature_step,
+                      num_ctx=ms.num_ctx, think=ms.think_for_planning and plan,
+                      keep_alive=self.models.keep_alive, num_thread=ms.num_thread,
+                      num_predict=ms.max_reply_tokens)
+        try:
+            res = await self.models.provider.chat_json(ms.reasoning_model, messages, schema,
+                                                       **kwargs)
+        except AIError as e:
+            if "too long" not in str(e):
+                raise
+            # One retry after a stalled reply (seen on a real PC under memory pressure).
+            await self.bus.publish("agent.model_retry", {"error": str(e)})
+            res = await self.models.provider.chat_json(ms.reasoning_model, messages, schema,
+                                                       **kwargs)
         self.stats.append({"kind": "plan" if plan else "step", "wall_s": time.monotonic() - t0,
                            "prompt_tokens": res.prompt_tokens, "output_tokens": res.output_tokens,
                            "load_s": res.load_seconds})

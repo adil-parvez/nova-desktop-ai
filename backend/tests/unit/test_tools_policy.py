@@ -102,6 +102,10 @@ async def test_click_policies(ctx):
     assert (await risk(ctx, "click_control", name="Send")).risk == Risk.CONFIRM
     assert (await risk(ctx, "click_control", name="Delete file")).risk == Risk.CONFIRM
     assert (await risk(ctx, "click_at", x=10, y=10)).risk == Risk.CONFIRM
+    assert (await risk(ctx, "close_window", title_contains="Notepad")).risk == Risk.DENY  # none open
+    w = await ctx.auto(ctx.fc.launch, "notepad", 5)
+    assert (await risk(ctx, "close_window", title_contains="Notepad")).risk == Risk.DENY  # not NOVA's
+    ctx.opened_windows.add(w.handle)
     assert (await risk(ctx, "close_window", title_contains="Notepad")).risk == Risk.CONFIRM
 
 

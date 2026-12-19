@@ -14,6 +14,10 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
+- Typing now sends Unicode key events in batches (layout-independent, supports Bangla), and the result is read back: if the window's text does not match, the step fails and saving is not attempted (found on the PC: "domain" typed as "aaaain").
+- The same text cannot be typed twice into the same window (the model had typed a summary four times).
+- `close_window` is refused for windows NOVA did not open unless the user asked to close something (the model had asked to close the user's Chrome window).
+- Model replies are capped at 400 tokens and a stalled reply is retried once; request timeout lowered to 120 s.
 - "Done" now also requires the request's main action: if the user asked to open or launch an app, `launch_app` must have succeeded for it; if they named a website, it must have been opened. Only looking (listing windows, reading) no longer counts. Three rejected finishes become "needs your help" (found in the final PC run).
 - If the model reads a page before opening it and the request names a web address, NOVA opens that address itself instead of relying on the model to recover.
 - A task could be reported "completed" with zero actions (seen on the user's PC: "Launch Chrome" while Chrome was open). "Done" is now rejected until at least one action succeeded; a second empty finish becomes "needs your help".

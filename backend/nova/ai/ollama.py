@@ -113,8 +113,11 @@ class OllamaProvider:
 
     async def chat_json(self, model: str, messages: list[ChatMessage], schema: dict[str, Any], *,
                         temperature: float, num_ctx: int, think: bool = False,
-                        keep_alive: str | None = None, num_thread: int | None = None) -> ChatResult:
+                        keep_alive: str | None = None, num_thread: int | None = None,
+                        num_predict: int | None = None) -> ChatResult:
         options: dict[str, Any] = {"temperature": temperature, "num_ctx": num_ctx}
+        if num_predict:
+            options["num_predict"] = num_predict
         if num_thread:
             options["num_thread"] = num_thread
         payload: dict[str, Any] = {

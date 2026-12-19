@@ -74,9 +74,9 @@ def test_notepad_type_and_save(wc, tmp_path):
     w = _launch(wc, "notepad")
     assert "notepad" in w.title.lower() and w.nova_opened
     assert wc.foreground().handle == w.handle
-    wc.type_text("Hello from NOVA. 123 {braces} + plus", threading.Event())
+    wc.type_text("Hello from NOVA. 123 {braces} + plus, বাংলা ✓", threading.Event())
     time.sleep(0.5)
-    assert "Hello from NOVA. 123 {braces} + plus" in wc.window_text(w.handle, 5000)
+    assert "Hello from NOVA. 123 {braces} + plus, বাংলা ✓" in wc.window_text(w.handle, 5000)
     target = tmp_path / "nova-test.txt"
     saved = wc.save_active_document(str(target), 15)
     assert saved == str(target)

@@ -172,7 +172,17 @@ class CloseWindow(Tool):
         return f"Close the window '{a.title_contains}'. Unsaved work in it may be lost."
 
     async def assess(self, a, ctx):
-        return Assessment(risk=Risk.CONFIRM, description=self.describe(a))
+        needle = a.title_contains.lower()
+        matches = [w for w in await ctx.auto(ctx.computer.apps.list_windows)
+                   if needle in w.title.lower()]
+        if not matches:
+            return _deny(self.describe(a), f"No open window title contains '{a.title_contains}'.")
+        target = matches[-1]
+        if target.handle not in ctx.opened_windows and "close" not in ctx.instruction.lower():
+            return _deny(self.describe(a), f"'{target.title}' is not a window NOVA opened, and "
+                                           "the user did not ask to close windows. Leave it open.")
+        return Assessment(risk=Risk.CONFIRM, description=(
+            f"Close the window '{target.title}'. Unsaved work in it may be lost."))
 
     async def run(self, a, ctx):
         w = await ctx.auto(ctx.computer.apps.focus, a.title_contains)
@@ -204,6 +214,9 @@ class TypeText(Tool):
         if fg is not None and _is_browser(fg.title) and _looks_like_url(a.text):
             return _deny(self.describe(a), "Do not type web addresses into a browser window. "
                                            "Use open_web_page.")
+        if fg is not None and (fg.handle, a.text.strip()) in ctx.typed:
+            return _deny(self.describe(a), "This text was already typed into this window. "
+                                           "Do not type it again; continue with the next step.")
         foreign = await _foreign_window(ctx)
         if foreign is not None:
             return Assessment(risk=Risk.CONFIRM, description=(
@@ -220,11 +233,21 @@ class TypeText(Tool):
             after = await ctx.auto(ctx.computer.reader.window_text, fg.handle, 20000)
         except AutomationError:
             after = ""
-        tail = a.text.strip()[-40:]
-        seen = bool(tail) and tail in after.replace("\r\n", "\n")
-        return ToolResult(ok=True, verified=seen,
-                          message=f"Typed {len(a.text)} characters into '{fg.title}'." +
-                          ("" if seen else " Could not confirm the text appeared."))
+        wanted = a.text.replace("\r\n", "\n").strip()
+        seen = bool(wanted) and wanted in after.replace("\r\n", "\n").replace("\r", "\n")
+        if seen:
+            ctx.typed.add((fg.handle, wanted))
+            return ToolResult(ok=True, verified=True,
+                              message=f"Typed {len(a.text)} characters into '{fg.title}'.")
+        if not after:
+            # Some windows (e.g. browsers) expose no readable text; report it honestly.
+            ctx.typed.add((fg.handle, wanted))
+            return ToolResult(ok=True, verified=False, message=(
+                f"Typed {len(a.text)} characters into '{fg.title}', but this window's text "
+                "cannot be read back to check it."))
+        return ToolResult(ok=False, verified=False, message=(
+            f"The text in '{fg.title}' does not match what was meant to be typed. Do not save. "
+            "Select all with ctrl+a, then type the text again."))
 
 
 SAFE_SHORTCUTS = {
@@ -288,6 +311,9 @@ class PressKeys(Tool):
     async def run(self, a, ctx):
         before = await ctx.auto(ctx.computer.apps.foreground)
         await ctx.auto(ctx.computer.input.press_keys, a.keys)
+        if before is not None and normalise_combo(a.keys) in ("ctrl+a", "backspace", "delete",
+                                                                "ctrl+x", "ctrl+z"):
+            ctx.typed = {t for t in ctx.typed if t[0] != before.handle}
         after = await ctx.auto(ctx.computer.apps.foreground)
         msg = f"Pressed {normalise_combo(a.keys)}."
         if after and (before is None or after.handle != before.handle):

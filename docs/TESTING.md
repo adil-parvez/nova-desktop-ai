@@ -82,6 +82,10 @@ Tests: 98 backend, 5 of 5 Windows desktop, 13 of 13 desktop passed. Nothing was 
 
 6 of 8. Ollama peak about 4.9 GB; steps mostly 16 to 40 s. Fixed afterwards with regression tests: "done" requires the requested launch or page open; the requested address is opened automatically before reading. Another re-test is pending.
 
+### Re-test on the user's PC (commit 1846b17), 2026-12-19
+
+Tests: 101 backend, 5 of 5 Windows desktop, 13 desktop passed. Launch Chrome and "say what the page says" now worked. 6 of 8 tasks: "type in Notepad" failed when one model reply stalled (timeout), and "summarise and save" typed its summary four times with garbled letters and timed out. The safety checks blocked an attempt to close the user's Chrome window and one attempt to type into it. Ollama peak about 4.8 GB; available RAM fell to about 0.8 GB. Results vary between runs, so acceptance now requires all 8 tasks to pass in two runs in a row. Fixed afterwards with regression tests: Unicode batch typing with read-back check, no repeated typing, no closing of foreign windows, reply cap and one retry.
+
 ### Linux container results
 
 Environment for these results: Linux cloud container (Ubuntu 24.04, 4 cores, 15 GB RAM, no GPU), Python 3.12, Node 22, Electron 45. **Not Windows, and no Ollama** (its download host was blocked). So every result below uses either the scripted model, the simulated computer, or both. These do not prove real Qwen3 behaviour.

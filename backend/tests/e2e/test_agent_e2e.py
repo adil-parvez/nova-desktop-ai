@@ -204,7 +204,8 @@ async def test_task_timeout(make_services):
 
 
 async def test_model_error_midway(make_services):
-    svc, _, _ = make_services([plan("x"), AIError("The AI model took too long to answer.")])
+    svc, _, _ = make_services([plan("x"), AIError("The AI model took too long to answer."),
+                               AIError("The AI model took too long to answer.")])
     t = await run_to_end(svc, "x")
     assert t.status == "error" and "too long" in t.error
 
@@ -358,3 +359,41 @@ async def test_read_page_without_address_is_blocked(make_services):
                                finish("No page.", status="need_user")])
     t = await run_to_end(svc, "Read the page")
     assert t.steps[0].status == "blocked"
+
+
+
+async def test_stalled_model_reply_is_retried_once(make_services):
+    """Regression: on the PC, one stalled model call failed a task that had already worked."""
+    svc, _, prov = make_services([plan("x"), act("launch_app", app="notepad"),
+                                  AIError("The AI model took too long to answer."), finish()])
+    t = await run_to_end(svc, "Open Notepad")
+    assert t.status == "completed"
+    assert all(c.get("num_predict") == 400 for c in prov.calls)
+
+
+async def test_same_text_is_not_typed_twice(make_services, approved):
+    """Regression: on the PC the model typed its summary four times before saving."""
+    target = approved / "s.txt"
+    svc, fc, _ = make_services([plan("x"), act("launch_app", app="notepad"),
+                                act("type_text", text="Summary."), act("type_text", text="Summary."),
+                                act("save_file", path=str(target)), finish()])
+    t = await run_to_end(svc, f"Open Notepad, write a summary and save it as {target}")
+    assert [s.status for s in t.steps] == ["done", "done", "blocked", "done"]
+    assert target.read_text() == "Summary."
+
+
+async def test_garbled_typing_is_reported_as_failure(make_services):
+    svc, fc, _ = make_services([plan("x"), act("launch_app", app="notepad"),
+                                act("type_text", text="domain"), finish("x", status="failed")])
+    real = fc.type_text
+    fc.type_text = lambda text, cancel: real(text.replace("dom", "aaa"), cancel)
+    t = await run_to_end(svc, "Open Notepad and type domain")
+    assert t.steps[1].status == "failed" and "does not match" in t.steps[1].result
+
+
+async def test_never_closes_users_window_unless_asked(make_services):
+    svc, fc, _ = make_services([plan("x"), act("close_window", title_contains="Parvej"),
+                                act("launch_app", app="notepad"), finish()],
+                               fake_kw={"already_open": {"chrome": "Parvej - Claude Code - Google Chrome"}})
+    t = await run_to_end(svc, "Open Notepad")
+    assert t.steps[0].status == "blocked" and any("Parvej" in w.title for w in fc.windows)

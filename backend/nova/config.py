@@ -35,7 +35,8 @@ class ModelSettings(BaseModel):
     think_for_planning: bool = False
     keep_alive_minutes: int = Field(10, ge=0, le=120)
     num_thread: int | None = Field(None, ge=1, le=64)
-    request_timeout_s: float = Field(180.0, ge=10, le=1800)
+    request_timeout_s: float = Field(120.0, ge=10, le=1800)
+    max_reply_tokens: int = Field(400, ge=64, le=4096)  # caps rambling replies
 
 
 class AgentSettings(BaseModel):

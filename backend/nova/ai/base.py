@@ -87,6 +87,7 @@ class ReasoningProvider(Protocol):
         think: bool = False,
         keep_alive: str | None = None,
         num_thread: int | None = None,
+        num_predict: int | None = None,
     ) -> ChatResult:
         """Chat and force the reply to match ``schema`` (JSON Schema)."""
         ...
