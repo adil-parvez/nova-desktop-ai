@@ -123,6 +123,54 @@ def _send_unicode(chunk: str) -> None:
         raise AutomationError("Windows blocked the typing (the window may belong to an admin app).")
 
 
+_BROWSER_EXES = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"}
+
+
+def _process_path(pid: int) -> str:
+    try:
+        import psutil
+
+        return psutil.Process(pid).exe()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _editor_value(editor) -> str | None:
+    try:
+        return editor.iface_value.CurrentValue or ""
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _all_selected(editor, value: str) -> bool:
+    try:
+        sel = editor.iface_text.GetSelection()
+        if sel.Length != 1:
+            return False
+        return _same_text(sel.GetElement(0).GetText(-1), value)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _same_text(seen: str | None, wanted: str) -> bool:
+    if seen is None:
+        return False
+
+    def norm(t: str) -> str:
+        return t.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    return norm(seen) == norm(wanted)
+
+
+def _send_vk_combo(*vks: int) -> None:
+    """Press and release virtual keys in order (e.g. ctrl+end)."""
+    user32 = ctypes.windll.user32
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 0x0002, 0)
+
+
 def _set_dpi_aware() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
@@ -281,17 +329,72 @@ class WindowsComputer:
 
     # ---- InputController ----
     def type_text(self, text: str, cancel: threading.Event) -> None:
-        # Unicode key events (KEYEVENTF_UNICODE) sent in one SendInput batch per chunk.
-        # Unlike per-key virtual-key typing, this does not depend on the keyboard layout
-        # or on held modifier keys, and a batch is not interleaved with other input,
-        # which avoids dropped or repeated letters under heavy CPU load (seen on a real
-        # PC: "domain" typed as "aaaain"). Chunked so Stop takes effect within 20 chars.
+        # Measured on a real PC while the model was running: Unicode SendInput batches of
+        # 5-20 letters were garbled in 16 of 21 attempts ("NOVA test note" became
+        # "NOVA eeeeeeeee"), because letters arrived faster than Notepad handled them.
+        # Setting the text through UI Automation and one-letter-at-a-time typing were
+        # exact every time. So: when the focused editor is empty (or all its text is
+        # selected, so typing would replace it anyway) set the text directly and check it,
+        # correcting it ourselves if needed. Otherwise type one letter at a time.
         text = text.replace("\r\n", "\n")
-        for i in range(0, len(text), 20):
+        if cancel.is_set():
+            raise Cancelled()
+        editor = self._focused_editor()
+        if editor is not None:
+            before = _editor_value(editor)
+            if before is not None and (not before.strip() or _all_selected(editor, before)):
+                for attempt in ("set", "keys", "set"):
+                    if cancel.is_set():
+                        raise Cancelled()
+                    try:
+                        if attempt == "set":
+                            editor.iface_value.SetValue(text.replace("\n", "\r\n"))
+                        else:
+                            editor.iface_value.SetValue("")
+                            self._type_letters(text, cancel)
+                    except Cancelled:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        continue
+                    time.sleep(0.2)
+                    if _same_text(_editor_value(editor), text):
+                        _send_vk_combo(0x11, 0x23)  # ctrl+end: caret after the text
+                        return
+                raise AutomationError("The text could not be entered correctly in this window.")
+        self._type_letters(text, cancel)
+
+    def _type_letters(self, text: str, cancel: threading.Event) -> None:
+        for ch in text:
             if cancel.is_set():
                 raise Cancelled()
-            _send_unicode(text[i:i + 20])
-            time.sleep(0.03)
+            _send_unicode(ch)
+            time.sleep(0.02)
+
+    def _focused_editor(self):
+        """The focused text editor of the foreground window, if it can be set directly.
+
+        Only Document/Edit controls in non-browser windows: web pages often ignore
+        values set through UI Automation, so browsers always get real key presses.
+        """
+        try:
+            from pywinauto.controls.uiawrapper import UIAWrapper
+            from pywinauto.uia_defines import IUIA
+            from pywinauto.uia_element_info import UIAElementInfo
+
+            el = UIAWrapper(UIAElementInfo(IUIA().iuia.GetFocusedElement()))
+            if el.element_info.control_type not in ("Document", "Edit"):
+                return None
+            top = el.top_level_parent()
+            if top.handle != ctypes.windll.user32.GetForegroundWindow():
+                return None
+            exe = os.path.basename(_process_path(top.element_info.process_id) or "").lower()
+            if exe in _BROWSER_EXES:
+                return None
+            if el.iface_value.CurrentIsReadOnly:
+                return None
+            return el
+        except Exception:  # noqa: BLE001
+            return None
 
     def press_keys(self, keys: list[str]) -> None:
         from pywinauto.keyboard import send_keys

@@ -14,7 +14,10 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
-- Typing now sends Unicode key events in batches (layout-independent, supports Bangla), and the result is read back: if the window's text does not match, the step fails and saving is not attempted (found on the PC: "domain" typed as "aaaain").
+- Typing is now exact under load: empty or fully selected editors (e.g. a new Notepad document) get their text set through UI Automation and checked, with NOVA correcting any mismatch itself; elsewhere it types one letter at a time. Batched key events were garbled in 16 of 21 attempts on the PC while the model was running.
+- After correct text is typed for a request that asks for a file, the model is told that saving is the next step.
+- **Security:** NOVA's Playwright browser now runs with Chrome's sandbox enabled (Playwright disables it by default).
+- Typing uses Unicode key events (layout-independent, supports Bangla), and the result is read back: if the window's text does not match, the step fails and saving is not attempted (found on the PC: "domain" typed as "aaaain").
 - The same text cannot be typed twice into the same window (the model had typed a summary four times).
 - `close_window` is refused for windows NOVA did not open unless the user asked to close something (the model had asked to close the user's Chrome window).
 - Model replies are capped at 400 tokens and a stalled reply is retried once; request timeout lowered to 120 s.

@@ -122,9 +122,14 @@ async def test_tools_verify_results(ctx, approved):
     t, a = reg.parse("type_text", {"text": "Hello NOVA"})
     r = await t.run(a, ctx)
     assert r.ok and r.verified
+    # The user asked for a file, so the model is told that saving comes next.
+    assert "Next step: save it with save_file" in r.message
     t, a = reg.parse("save_file", {"path": str(approved / "hello.txt")})
     r = await t.run(a, ctx)
-    assert r.ok and r.verified
+    assert r.ok and r.verified and ctx.saved
+    t, a = reg.parse("type_text", {"text": " more"})
+    r = await t.run(a, ctx)
+    assert r.ok and "Next step" not in r.message
     assert (approved / "hello.txt").read_text() == "Hello NOVA"
 
 
@@ -196,3 +201,12 @@ def test_url_and_launch_detection():
     assert required_launches("Open Notepad and type hi", allowed) == {"notepad"}
     assert required_launches("Go to example.com", allowed) == set()
     assert required_launches("Open example.com, then open Notepad", allowed) == {"notepad"}
+
+
+async def test_no_save_hint_when_not_asked(ctx):
+    ctx.instruction = "open notepad and type hello"
+    t, a = reg.parse("launch_app", {"app": "notepad"})
+    await t.run(a, ctx)
+    t, a = reg.parse("type_text", {"text": "hello"})
+    r = await t.run(a, ctx)
+    assert r.ok and r.verified and "save" not in r.message.lower()

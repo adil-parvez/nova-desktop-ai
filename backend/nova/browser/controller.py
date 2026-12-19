@@ -67,7 +67,9 @@ class PlaywrightBrowser:
         for ch in self.channels:
             try:
                 self._ctx = self._pw.chromium.launch_persistent_context(
-                    str(self.profile_dir), channel=ch, headless=False, no_viewport=True)
+                    str(self.profile_dir), channel=ch, headless=False, no_viewport=True,
+                    # Playwright disables Chrome's sandbox by default; keep it on.
+                    chromium_sandbox=True)
                 break
             except Exception as e:  # noqa: BLE001
                 last = e

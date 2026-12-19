@@ -95,6 +95,30 @@ def test_notepad_type_and_save(wc, tmp_path):
     assert "second document" in other.read_text(encoding="utf-8", errors="ignore")
 
 
+def test_typing_paths_are_exact(wc):
+    """Blank document: text set directly. Non-empty: typed letter by letter after the
+    caret. Everything selected: replaced. Each must come out exactly (a real PC run
+    garbled 16 of 21 batched typing attempts)."""
+    w = _launch(wc, "notepad")
+    first = "NOVA test note: the quick brown fox, 0123456789."
+    wc.type_text(first, threading.Event())
+    time.sleep(0.3)
+    assert wc._document_text(w.handle).replace("\r", "\n").strip() == first
+    wc.type_text(" Second part, বাংলা ✓", threading.Event())
+    time.sleep(0.3)
+    assert wc._document_text(w.handle).replace("\r", "\n").strip() == first + " Second part, বাংলা ✓"
+    wc.press_keys(["ctrl", "a"])
+    time.sleep(0.2)
+    wc.type_text("Replaced\nsecond line", threading.Event())
+    time.sleep(0.3)
+    text = wc._document_text(w.handle).replace("\r\n", "\n").replace("\r", "\n").strip()
+    assert text == "Replaced\nsecond line", text
+    # The caret is after the text, so more typing appends.
+    wc.type_text("!", threading.Event())
+    time.sleep(0.3)
+    assert wc._document_text(w.handle).replace("\r", "\n").strip().endswith("second line!")
+
+
 def test_calculator_buttons(wc):
     w = _launch(wc, "calculator")
     time.sleep(1.5)
@@ -133,8 +157,10 @@ def test_stop_interrupts_typing(wc):
     t.start()
     from nova.computer.base import Cancelled
 
+    # A non-empty document takes the letter-by-letter path, which Stop must interrupt.
+    wc.type_text("start ", threading.Event())
     with pytest.raises(Cancelled):
         wc.type_text("x" * 2000, cancel)
-    assert len(wc.window_text(w.handle, 5000)) < 2000
+    assert wc.window_text(w.handle, 5000).count("x") < 2000
     wc.press_keys(["ctrl", "a"])
     wc.press_keys(["backspace"])

@@ -237,8 +237,10 @@ class TypeText(Tool):
         seen = bool(wanted) and wanted in after.replace("\r\n", "\n").replace("\r", "\n")
         if seen:
             ctx.typed.add((fg.handle, wanted))
-            return ToolResult(ok=True, verified=True,
-                              message=f"Typed {len(a.text)} characters into '{fg.title}'.")
+            msg = f"Typed {len(a.text)} characters into '{fg.title}'. The text is correct."
+            if _asked_to_save(ctx.instruction) and not ctx.saved:
+                msg += " Next step: save it with save_file (do not type it again)."
+            return ToolResult(ok=True, verified=True, message=msg)
         if not after:
             # Some windows (e.g. browsers) expose no readable text; report it honestly.
             ctx.typed.add((fg.handle, wanted))
@@ -491,6 +493,8 @@ class SaveFile(Tool):
                                timeout_s=30.0)
         ok = os.path.exists(saved) and (before is None or os.path.getmtime(saved) != before)
         size = os.path.getsize(saved) if os.path.exists(saved) else 0
+        if ok:
+            ctx.saved = True
         return ToolResult(ok=ok, verified=ok, message=f"Saved {saved} ({size} bytes)." if ok else
                           f"The file {saved} was not written.", data={"path": saved})
 
