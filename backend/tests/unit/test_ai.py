@@ -28,7 +28,8 @@ async def test_list_and_loaded():
     respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": [
         {"name": "qwen3:4b", "size": 2_500_000_000,
          "details": {"family": "qwen3", "parameter_size": "4.0B", "quantization_level": "Q4_K_M"}}]}))
-    respx.get(f"{BASE}/api/ps").mock(return_value=httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]}))
+    respx.get(f"{BASE}/api/ps").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]}))
     p = OllamaProvider(BASE)
     [m] = await p.list_models()
     assert m.name == "qwen3:4b" and m.quantization == "Q4_K_M"

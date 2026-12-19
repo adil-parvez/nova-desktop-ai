@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-linux:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.12
+      - run: uv run ruff check nova tests
+      - run: uv run pytest -q
+
+  desktop-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - uses: astral-sh/setup-uv@v6
+      - run: cd backend && uv sync --python 3.12
+      - run: cd desktop && npm ci
+      - run: cd desktop && npm run typecheck
+      - run: cd desktop && npm test
+      - run: cd desktop && npm run build
+      - run: cd desktop && xvfb-run -a node tests/e2e/smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ui-screenshots, path: desktop/test-results }
+
+  windows:
+    # Real Windows UI Automation: Notepad, Calculator, typing, saving, screenshots.
+    runs-on: windows-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.12
+      - run: uv run pytest -q tests/unit tests/integration tests/e2e
+      - run: uv run pytest -q -m windows tests/windows

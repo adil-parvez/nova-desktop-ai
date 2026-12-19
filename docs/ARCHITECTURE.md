@@ -1,0 +1,61 @@
+# Architecture
+
+## Processes
+
+1. **Electron main** (`desktop/src/main`): windows, tray, global Stop hotkey, control banner, and the backend's lifecycle. Starts the backend with a random 32-byte token in its environment, waits for `NOVA_READY port=N`, restarts it once on a crash, and kills its process tree on quit.
+2. **Renderer** (`desktop/src/renderer`): React UI, sandboxed (`contextIsolation`, no Node, strict CSP). Talks to the backend over HTTP + WebSocket on 127.0.0.1 with the token, which it gets from the preload bridge.
+3. **Backend** (`backend/nova`): FastAPI + Uvicorn on 127.0.0.1, random port.
+4. **Ollama**: local model server on 127.0.0.1:11434.
+
+## Backend modules
+
+| Module | Responsibility |
+|---|---|
+| `ai/base.py` | `ReasoningProvider` and `VisionProvider` interfaces (kept separate so text models never get images) |
+| `ai/ollama.py` | Ollama REST client: `/api/version`, `/api/tags`, `/api/ps`, `/api/pull`, `/api/delete`, `/api/chat` with JSON-schema `format` |
+| `ai/manager.py` | Readiness, missing-model detection, unloads other models before a task |
+| `agent/engine.py` | The agent loop |
+| `agent/prompts.py` | Planner and actor prompts, kept short for a 4B model |
+| `tools/base.py` | Tool, risk levels, registry, JSON schema for one action |
+| `tools/builtin.py` | The 16 MVP tools |
+| `computer/base.py` | Automation interfaces |
+| `computer/windows.py` | Windows implementation |
+| `computer/fake.py` | Simulated computer for tests |
+| `computer/runner.py` | One dedicated thread per automation stack (UIA/COM and Playwright are thread-bound) with timeouts |
+| `browser/controller.py` | Playwright persistent context on installed Chrome/Edge, separate profile |
+| `security/paths.py` | Approved-folder guard |
+| `security/approvals.py` | Approval broker |
+| `services/` | DB, events, hardware info, service container |
+| `api/app.py` | HTTP/WebSocket API |
+
+## Agent loop
+
+```
+instruction
+  -> readiness check (Ollama running? model installed?) -> unload other models
+  -> PLAN (JSON: goal, steps[], clarification)      -- clarification only => needs_user
+  -> repeat up to max_actions:
+       observe (front window, open windows, front window text)
+       model returns ONE action (JSON schema: thought, action{tool,args}, expect)
+       validate (registry + Pydantic)                -- invalid => feedback + retry (max 3)
+       assess risk: SAFE | CONFIRM | DENY            -- DENY => blocked, told to model
+       CONFIRM => approval card, wait                -- denied => told to model
+       execute on automation thread (timeout)
+       tool checks its own effect (verified true/false)
+       screenshot, store step, publish events
+       3 failures in a row => stop
+       finish tool => report
+```
+
+The model never runs code. It can only pick one of the registered tools, and every argument is validated. The model is told the real result of each action (including "NOT verified"), so it never has to assume success.
+
+## Model configuration
+
+Default `qwen3:4b`, context 8192, temperature 0.2 per step and 0.4 for planning, thinking off, kept loaded 10 minutes after the last task. All configurable in Settings or `/api/settings`.
+
+## Known design limits (Phase 1)
+
+- Only one task at a time.
+- Automation calls cannot be force-killed mid-call; timeouts free the agent, and typing checks Stop every 20 characters.
+- Save-dialog detection relies on English dialog titles ("Save As").
+- No vision model yet; understanding comes from UI Automation text.

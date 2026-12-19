@@ -242,7 +242,7 @@ async def test_stop_during_typing(make_services):
 
     def slow_type(text, cancel):
         import time
-        for i in range(0, len(text), 100):
+        for _i in range(0, len(text), 100):
             if cancel.is_set():
                 from nova.computer.base import Cancelled
                 raise Cancelled()
