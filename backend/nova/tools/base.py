@@ -47,6 +47,8 @@ class ToolContext:
     folders: FolderGuard
     data_dir: Path
     cancel: threading.Event = field(default_factory=threading.Event)
+    # Windows NOVA opened during this task. Typing into any other window needs approval.
+    opened_windows: set[int] = field(default_factory=set)
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(

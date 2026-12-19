@@ -79,7 +79,8 @@ def test_normalise_combo():
 
 
 async def test_typing_blocked_in_file_dialog(ctx):
-    await ctx.auto(ctx.fc.launch, "notepad", 5)
+    w = await ctx.auto(ctx.fc.launch, "notepad", 5)
+    ctx.opened_windows.add(w.handle)
     assert (await risk(ctx, "type_text", text="hi")).risk == Risk.SAFE
     ctx.fc.press_keys(["ctrl", "s"])  # opens the fake Save As dialog
     assert (await risk(ctx, "type_text", text="C:\\Windows\\x.txt")).risk == Risk.DENY
@@ -132,3 +133,27 @@ def test_normalise_url_ports():
     from nova.browser.controller import normalise_url
     assert normalise_url("example.com:8080/x") == "https://example.com:8080/x"
     assert normalise_url("http://localhost:3000") == "http://localhost:3000"
+
+
+async def test_typing_into_window_nova_did_not_open_needs_approval(ctx):
+    user_doc = await ctx.auto(ctx.fc.launch, "notepad", 5)  # e.g. the user's own document
+    r = await risk(ctx, "type_text", text="oops")
+    assert r.risk == Risk.CONFIRM and "did not open" in r.description
+    assert (await risk(ctx, "press_keys", keys=["ctrl", "a"])).risk == Risk.CONFIRM
+    assert (await risk(ctx, "press_keys", keys=["down"])).risk == Risk.SAFE
+    ctx.opened_windows.add(user_doc.handle)
+    assert (await risk(ctx, "type_text", text="ok")).risk == Risk.SAFE
+
+
+async def test_switching_tabs_needs_approval(ctx):
+    w = await ctx.auto(ctx.fc.launch, "notepad", 5)
+    ctx.opened_windows.add(w.handle)
+    assert (await risk(ctx, "press_keys", keys=["ctrl", "tab"])).risk == Risk.CONFIRM
+
+
+def test_blank_document_titles():
+    from nova.computer.apps import is_blank_document
+    assert is_blank_document("Untitled - Notepad")
+    assert is_blank_document("*Untitled - Notepad")
+    assert not is_blank_document("nova-test.txt - Notepad")
+    assert not is_blank_document("*shopping.txt - Notepad")

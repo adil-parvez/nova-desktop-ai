@@ -3,8 +3,13 @@
     uv run pytest -m windows tests/windows
 
 They open and close real apps, so do not touch the mouse or keyboard while they run.
+
+Safety: they only run when NOVA_ALLOW_DESKTOP_TESTS=1 is set, they refuse to start if
+Notepad or Calculator is already open (so your own notes are never touched), and
+they only clean up windows they opened themselves.
 """
 
+import os
 import sys
 import threading
 import time
@@ -12,30 +17,58 @@ import time
 import pytest
 
 pytestmark = [pytest.mark.windows,
-              pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")]
+              pytest.mark.skipif(sys.platform != "win32", reason="needs Windows"),
+              pytest.mark.skipif(os.environ.get("NOVA_ALLOW_DESKTOP_TESTS") != "1",
+                                 reason="set NOVA_ALLOW_DESKTOP_TESTS=1 to let tests control the desktop")]
+
+
+def _app_running(*names: str) -> bool:
+    import psutil
+
+    wanted = {n.lower() for n in names}
+    return any((p.info.get("name") or "").lower() in wanted for p in psutil.process_iter(["name"]))
 
 
 @pytest.fixture(scope="module")
 def wc():
+    if _app_running("notepad.exe", "calculatorapp.exe", "calc.exe", "win32calc.exe"):
+        pytest.skip("Notepad or Calculator is already open. Close them first so the tests "
+                    "cannot touch your work.")
     import pythoncom
 
     pythoncom.CoInitialize()
     from nova.computer.windows import WindowsComputer
 
-    return WindowsComputer()
+    comp = WindowsComputer()
+    comp._test_opened = set()  # type: ignore[attr-defined]
+    yield comp
+    _cleanup(comp)
 
 
-def _close_all(wc, needle):
-    for w in wc.list_windows():
-        if needle.lower() in w.title.lower():
-            try:
-                wc.close(w.handle)
-            except Exception:  # noqa: BLE001
-                pass
+def _launch(wc, app):
+    w = wc.launch(app, 20)
+    wc._test_opened.add(w.handle)
+    return w
+
+
+def _cleanup(wc):
+    """Empty and close only the windows these tests opened."""
+    open_now = {w.handle: w for w in wc.list_windows()}
+    for h in list(wc._test_opened):
+        if h not in open_now:
+            continue
+        try:
+            wc.focus_handle(h)
+            if "notepad" in open_now[h].title.lower():
+                wc.press_keys(["ctrl", "a"])
+                wc.press_keys(["backspace"])
+            wc.close(h)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def test_notepad_type_and_save(wc, tmp_path):
-    w = wc.launch("notepad", 20)
+    w = _launch(wc, "notepad")
     assert "notepad" in w.title.lower()
     assert wc.foreground().handle == w.handle
     wc.type_text("Hello from NOVA. 123 {braces} + plus", threading.Event())
@@ -45,11 +78,22 @@ def test_notepad_type_and_save(wc, tmp_path):
     saved = wc.save_active_document(str(target), 15)
     assert saved == str(target)
     assert "Hello from NOVA." in target.read_text(encoding="utf-8", errors="ignore")
-    _close_all(wc, "nova-test")
+    before = target.read_text(encoding="utf-8", errors="ignore")
+
+    # Launching again must give a NEW blank document, never the saved file
+    # (Windows 11 Notepad reopens previous tabs).
+    w2 = _launch(wc, "notepad")
+    from nova.computer.apps import is_blank_document
+    assert is_blank_document(w2.title), w2.title
+    wc.type_text("second document", threading.Event())
+    other = tmp_path / "second.txt"
+    wc.save_active_document(str(other), 15)
+    assert target.read_text(encoding="utf-8", errors="ignore") == before
+    assert "second document" in other.read_text(encoding="utf-8", errors="ignore")
 
 
 def test_calculator_buttons(wc):
-    w = wc.launch("calculator", 20)
+    w = _launch(wc, "calculator")
     time.sleep(1.5)
     print("Calculator controls:", [(e.name, e.control_type) for e in wc.list_elements(w.handle, 150)])
     for name in ["Clear", "Two", "Plus", "Three", "Equals"]:
@@ -62,7 +106,6 @@ def test_calculator_buttons(wc):
     assert "5" in wc.window_text(w.handle, 5000)
     names = [e.name for e in wc.list_elements(w.handle, 150)]
     assert "Equals" in names
-    wc.close(w.handle)
 
 
 def test_screenshot(wc):
@@ -71,22 +114,17 @@ def test_screenshot(wc):
 
 
 def test_shortcut_and_focus(wc):
-    w = wc.launch("notepad", 20)
+    w = _launch(wc, "notepad")
     wc.type_text("abc", threading.Event())
     wc.press_keys(["ctrl", "a"])
     wc.press_keys(["backspace"])
     time.sleep(0.3)
     assert "abc" not in wc.window_text(w.handle, 5000)
     assert wc.focus("Notepad").handle
-    _close_all(wc, "notepad")
-    # Notepad may ask to save; dismiss with "Don't save" if it does.
-    for d in wc.list_windows():
-        if d.title.lower() == "notepad":
-            wc.press_keys(["n"])
 
 
 def test_stop_interrupts_typing(wc):
-    w = wc.launch("notepad", 20)
+    w = _launch(wc, "notepad")
     cancel = threading.Event()
     t = threading.Timer(0.3, cancel.set)
     t.start()
@@ -95,4 +133,5 @@ def test_stop_interrupts_typing(wc):
     with pytest.raises(Cancelled):
         wc.type_text("x" * 2000, cancel)
     assert len(wc.window_text(w.handle, 5000)) < 2000
-    _close_all(wc, "notepad")
+    wc.press_keys(["ctrl", "a"])
+    wc.press_keys(["backspace"])

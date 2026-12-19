@@ -14,6 +14,10 @@
 - React UI: dashboard, live task panel with approval cards and screenshots, history, settings (models, approved folders, limits, theme, startup, hardware, local data).
 
 ### Fixed during testing
+- **Safety:** on Windows 11, Notepad reopens old tabs, so NOVA could type into an existing document and Ctrl+S saved over it without asking (found on the user's PC). NOVA now opens a new blank document when an app reopens an old one, always saves with Save As (so folder and overwrite checks apply), and asks before typing or editing in any window it did not open in the current task. Switching tabs with Ctrl+Tab now needs approval.
+- **Test safety:** the Windows desktop tests closed every Notepad window and discarded an unsaved user note (recovered from backup). They now run only with NOVA_ALLOW_DESKTOP_TESTS=1, refuse to start while Notepad or Calculator is open, and only clean up windows they opened.
+- Process-cleanup test used a Linux-only command; it now works on Windows too.
+- Calculator buttons have different names on different Windows versions ("Two" vs "2"); both are accepted.
 - `javascript:` URLs were treated as web addresses (found by unit test).
 - Live updates never reached the UI because the backend lacked a WebSocket library (found by full-app smoke test).
 - Backend child process stayed running after the app closed on Linux/macOS (found by smoke test; now the whole process group is stopped).

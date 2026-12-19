@@ -34,6 +34,14 @@ async def _dialog_in_front(ctx: ToolContext) -> bool:
     return is_file_dialog(await ctx.auto(ctx.computer.apps.foreground))
 
 
+async def _foreign_window(ctx: ToolContext):
+    """The window in front, if NOVA did not open it in this task (else None)."""
+    fg = await ctx.auto(ctx.computer.apps.foreground)
+    if fg is not None and fg.handle not in ctx.opened_windows:
+        return fg
+    return None
+
+
 # ---------------------------------------------------------------- apps
 class LaunchApp(Tool):
     name = "launch_app"
@@ -55,6 +63,7 @@ class LaunchApp(Tool):
         spec = find_app(a.app, ctx.settings.allowed_apps)
         assert spec is not None
         w = await ctx.auto(ctx.computer.apps.launch, spec.key, 20.0, timeout_s=30.0)
+        ctx.opened_windows.add(w.handle)
         fg = await ctx.auto(ctx.computer.apps.foreground)
         ok = spec.matches(w.title, w.class_name)
         return ToolResult(ok=ok, verified=ok and fg is not None and fg.handle == w.handle,
@@ -92,6 +101,10 @@ class FocusWindow(Tool):
         w = await ctx.auto(ctx.computer.apps.focus, a.title_contains)
         fg = await ctx.auto(ctx.computer.apps.foreground)
         ok = fg is not None and fg.handle == w.handle
+        if ok and w.handle not in ctx.opened_windows:
+            return ToolResult(ok=True, verified=True, message=(
+                f"'{w.title}' is in front. NOVA did not open this window, so typing into it "
+                "will need the user's approval."))
         return ToolResult(ok=ok, verified=ok, message=f"'{w.title}' is in front." if ok else
                           f"Tried to switch to '{w.title}' but another window is in front.")
 
@@ -135,6 +148,10 @@ class TypeText(Tool):
         if await _dialog_in_front(ctx):
             return _deny(self.describe(a),
                          "A file dialog is open. Use save_file to choose where to save.")
+        foreign = await _foreign_window(ctx)
+        if foreign is not None:
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"{self.describe(a)} into '{foreign.title}', a window NOVA did not open"))
         return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
     async def run(self, a, ctx):
@@ -158,8 +175,12 @@ SAFE_SHORTCUTS = {
     "enter", "tab", "shift+tab", "esc", "escape", "up", "down", "left", "right", "home", "end",
     "pageup", "pagedown", "backspace", "space", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z",
     "ctrl+y", "ctrl+n", "ctrl+t", "ctrl+l", "ctrl+f", "ctrl+home", "ctrl+end", "f5",
-    "ctrl+shift+tab", "ctrl+tab", "alt+tab",
+    "alt+tab",
 }
+# Keys that only move around and cannot change content.
+NAVIGATION_KEYS = {"tab", "shift+tab", "esc", "escape", "up", "down", "left", "right", "home",
+                   "end", "pageup", "pagedown", "ctrl+home", "ctrl+end", "ctrl+f", "ctrl+c",
+                   "alt+tab"}
 CONFIRM_SHORTCUTS = {"alt+f4": "close the window", "ctrl+w": "close the current tab or window",
                      "delete": "delete the selection", "ctrl+p": "print", "ctrl+q": "quit the app",
                      "ctrl+enter": "send or submit"}
@@ -200,6 +221,10 @@ class PressKeys(Tool):
         if await _dialog_in_front(ctx) and combo not in ("esc", "escape"):
             return _deny(self.describe(a), "A file dialog is open. Use save_file, or press esc.")
         if combo in SAFE_SHORTCUTS:
+            foreign = await _foreign_window(ctx)
+            if foreign is not None and combo not in NAVIGATION_KEYS:
+                return Assessment(risk=Risk.CONFIRM, description=(
+                    f"Press {combo} in '{foreign.title}', a window NOVA did not open"))
             return Assessment(risk=Risk.SAFE, description=self.describe(a))
         reason = CONFIRM_SHORTCUTS.get(combo, "an unlisted shortcut")
         return Assessment(risk=Risk.CONFIRM, description=f"Press {combo} ({reason})")

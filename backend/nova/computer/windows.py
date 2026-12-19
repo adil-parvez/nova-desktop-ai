@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from nova.computer.apps import APPS, clean_title
+from nova.computer.apps import APPS, clean_title, is_blank_document
 from nova.computer.base import (
     AutomationError,
     Cancelled,
@@ -185,7 +185,25 @@ class WindowsComputer:
             time.sleep(0.3)
         if candidate is None:
             raise AutomationError(f"{spec.display} did not open a window within {timeout_s:.0f} s.")
-        return self.focus_handle(candidate.handle)
+        info = self.focus_handle(candidate.handle)
+        if spec.new_document_keys and not is_blank_document(info.title):
+            # The app reopened an existing document (Windows 11 Notepad restores tabs).
+            # Never work in the user's document: open a new blank one.
+            send_keys_keys = keys_to_send_keys(list(spec.new_document_keys))
+            from pywinauto.keyboard import send_keys
+
+            send_keys(send_keys_keys)
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                time.sleep(0.3)
+                info = self.foreground() or info
+                if info.handle == candidate.handle and is_blank_document(info.title):
+                    break
+            if not is_blank_document(info.title):
+                raise AutomationError(
+                    f"{spec.display} opened an existing document ('{info.title}') and NOVA could "
+                    "not open a new blank one, so it stopped to protect your file.")
+        return info
 
     def focus_handle(self, handle: int) -> WindowInfo:
         w = self._wrapper(handle)
@@ -369,11 +387,12 @@ class WindowsComputer:
             raise AutomationError("No window is focused.")
         dialog = fg if is_file_dialog(fg) else None
         if dialog is None:
-            send_keys("^s")
+            # Always "Save As" (Ctrl+Shift+S), never Ctrl+S: Ctrl+S silently overwrites a
+            # document that already has a file, without our folder and overwrite checks.
+            send_keys("^+s")
             dialog = self._find_dialog(min(timeout_s, 5.0))
         if dialog is None:
-            raise AutomationError(
-                "No Save dialog appeared. The document may already be saved under another name.")
+            raise AutomationError("The Save As dialog did not appear, so nothing was saved.")
         dlg = self._wrapper(dialog.handle)
         edits = [e for e in dlg.descendants(control_type="Edit")
                  if (e.element_info.name or "").lower().startswith("file name")]

@@ -16,6 +16,9 @@ class AppSpec:
     title_pattern: str
     class_name: str | None = None
     aliases: tuple[str, ...] = ()
+    # Shortcut that opens a new blank document, for apps that reopen old documents
+    # on launch (Windows 11 Notepad restores previous tabs).
+    new_document_keys: tuple[str, ...] = ()
 
     def matches(self, title: str, class_name: str = "") -> bool:
         if self.class_name and class_name == self.class_name:
@@ -31,7 +34,8 @@ def clean_title(title: str) -> str:
 APPS: dict[str, AppSpec] = {
     a.key: a
     for a in [
-        AppSpec("notepad", "Notepad", ("notepad.exe",), r"notepad$", aliases=("text editor",)),
+        AppSpec("notepad", "Notepad", ("notepad.exe",), r"notepad$", aliases=("text editor",),
+                new_document_keys=("ctrl", "n")),
         AppSpec("calculator", "Calculator", ("calc.exe",), r"^calculator$", aliases=("calc",)),
         AppSpec("chrome", "Google Chrome", ("chrome.exe",), r"google chrome$",
                 aliases=("google chrome",)),
@@ -53,3 +57,9 @@ def find_app(name: str, allowed: list[str]) -> AppSpec | None:
         if any(n == e.removesuffix(".exe") for e in spec.executables):
             return spec
     return None
+
+
+def is_blank_document(title: str) -> bool:
+    """True for a new, never-saved document title such as 'Untitled - Notepad'."""
+    t = clean_title(title).lstrip("*").strip().lower()
+    return t.startswith("untitled")

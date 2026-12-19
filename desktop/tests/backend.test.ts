@@ -61,8 +61,15 @@ describe('process cleanup', () => {
     await mgr.start()
     await mgr.stop()
     await new Promise((r) => setTimeout(r, 500))
-    const { execSync } = await import('node:child_process')
-    const left = execSync(`pgrep -f "[n]ova-backend.*${dataDir}" || true`).toString().trim()
+    const { execFileSync } = await import('node:child_process')
+    let left = ''
+    if (process.platform === 'win32') {
+      // List processes whose command line mentions this test's data folder.
+      const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*nova-backend*' -and $_.CommandLine -like '*${dataDir.replace(/'/g, "''")}*' -and $_.Name -ne 'powershell.exe' } | ForEach-Object { $_.ProcessId }`
+      left = execFileSync('powershell.exe', ['-NoProfile', '-Command', script]).toString().trim()
+    } else {
+      left = execFileSync('sh', ['-c', `pgrep -f "[n]ova-backend.*${dataDir}" || true`]).toString().trim()
+    }
     expect(left).toBe('')
   }, 60_000)
 })

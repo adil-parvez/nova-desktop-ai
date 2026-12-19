@@ -46,3 +46,16 @@ jobs:
       - run: uv sync --python 3.12
       - run: uv run pytest -q tests/unit tests/integration tests/e2e
       - run: uv run pytest -q -s -m windows tests/windows
+        env: { NOVA_ALLOW_DESKTOP_TESTS: "1" }
+
+  desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - uses: astral-sh/setup-uv@v6
+      - run: cd backend; uv sync --python 3.12
+      - run: cd desktop; npm ci
+      - run: cd desktop; npm test
+      - run: cd desktop; npm run build
