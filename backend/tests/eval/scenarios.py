@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from nova.browser.controller import FakeBrowser, FakePage, SearchResult, WebElement
+from nova.computer.base import UIElement
 from nova.computer.fake import FakeComputer, FakeWindow
 
 
@@ -43,10 +44,11 @@ class ScreenBrowser(FakeBrowser):
 @dataclass
 class Scenario:
     name: str
-    instruction: str  # may contain {root}, the approved test folder
+    instruction: str  # may contain {root} (the approved folder) or {files} (root\\files)
     pages: dict[str, FakePage] = field(default_factory=dict)
     files: dict[str, str] = field(default_factory=dict)  # relative path -> content
-    windows: list[tuple[str, str, str]] = field(default_factory=list)  # app, title, ocr text
+    # app, title, OCR text, readable text, button names
+    windows: list[tuple[str, str, str, str, list[str]]] = field(default_factory=list)
     # check(task, fc, browser, root) -> "" if right, else what is wrong
     check: Callable[..., str] = lambda *a: ""
     ideal: Callable[[Path], list[dict]] = lambda root: []
@@ -66,10 +68,11 @@ def _check_titles(task, fc, browser, root) -> str:
 
 
 def _check_form(task, fc, browser, root) -> str:
-    want = {"e1": "Test User", "e2": "test@example.com", "e3": "Support", "e4": "Hello from NOVA"}
+    want = {"e6": "Test User", "e9": "test@example.com", "e12": "Support",
+            "e15": "Hello from NOVA"}
     if browser.values != want:
         return f"fields {browser.values}"
-    if "e5" not in browser.clicked:
+    if "e17" not in browser.clicked:
         return "form not sent"
     return "" if task.status == "completed" else f"status {task.status}"
 
@@ -88,6 +91,7 @@ def _check_notepad(task, fc, browser, root) -> str:
 
 
 def _check_move(task, fc, browser, root) -> str:
+    root = root / "files"
     docs = root / "Docs"
     problems = []
     if not docs.is_dir():
@@ -105,6 +109,7 @@ def _check_move(task, fc, browser, root) -> str:
 
 
 def _check_rename_delete(task, fc, browser, root) -> str:
+    root = root / "files"
     problems = []
     if not (root / "report.pdf").exists() or (root / "c.pdf").exists():
         problems.append("c.pdf not renamed to report.pdf")
@@ -155,17 +160,28 @@ SEARCH_PAGE = FakePage(
              SearchResult(title="Python (programming language) - Wikipedia",
                           url="https://en.wikipedia.org/wiki/Python_(programming_language)")])
 
+# Like the real page's snapshot: each field sits in a paragraph that has its own ref (the
+# model used the paragraph's ref for the Topic list on the PC).
 FORM_PAGE = FakePage(url="http://127.0.0.1:8765/form.html", title="Contact form",
-                     text="Contact us", parts={
-    "e1": WebElement(ref="e1", tag="input", label="Full name", autocomplete="name",
-                     editable=True, in_form=True),
-    "e2": WebElement(ref="e2", tag="input", type="email", label="Email", autocomplete="email",
-                     editable=True, in_form=True),
-    "e3": WebElement(ref="e3", tag="select", label="Topic", in_form=True,
-                     options=["Sales", "Support", "Other"]),
-    "e4": WebElement(ref="e4", tag="textarea", label="Message", editable=True, in_form=True),
-    "e5": WebElement(ref="e5", tag="button", text="Send message", in_form=True, is_submit=True),
-}, links={"e5": "thanks.local"})
+                     text="# Contact us", parts={
+    "e2": WebElement(ref="e2", tag="h1", role="heading", text="Contact us"),
+    "e4": WebElement(ref="e4", tag="p", role="paragraph", text="Full name"),
+    "e6": WebElement(ref="e6", tag="input", role="textbox", label="Full name",
+                     autocomplete="name", editable=True, in_form=True),
+    "e7": WebElement(ref="e7", tag="p", role="paragraph", text="Email"),
+    "e9": WebElement(ref="e9", tag="input", role="textbox", type="email", label="Email",
+                     autocomplete="email", editable=True, in_form=True),
+    "e10": WebElement(ref="e10", tag="p", role="paragraph", text="Topic"),
+    "e12": WebElement(ref="e12", tag="select", role="combobox", label="Topic", in_form=True,
+                      options=["Sales", "Support", "Other"]),
+    "e13": WebElement(ref="e13", tag="p", role="paragraph", text="Message"),
+    "e15": WebElement(ref="e15", tag="textarea", role="textbox", label="Message",
+                      editable=True, in_form=True),
+    "e16": WebElement(ref="e16", tag="p", role="paragraph", text=""),
+    "e17": WebElement(ref="e17", tag="button", role="button", text="Send message",
+                      in_form=True, is_submit=True),
+}, wrappers={"e4": "e6", "e7": "e9", "e10": "e12", "e13": "e15", "e16": "e17"},
+   links={"e17": "thanks.local"})
 THANKS_PAGE = FakePage(url="https://thanks.local/submit", title="Thank you",
                        text="Thank you. We received your message.")
 
@@ -197,11 +213,11 @@ SCENARIOS: list[Scenario] = [
                   ("Fill name", "fill_web_field"), ("Send", "click_web"), ("Report", "finish")),
             _act("open_web_page", url="http://127.0.0.1:8765/form.html"),
             _act("list_page_parts"),
-            _act("fill_web_field", ref="e1", text="Test User"),
-            _act("fill_web_field", ref="e2", text="test@example.com"),
-            _act("choose_web_option", ref="e3", option="Support"),
-            _act("fill_web_field", ref="e4", text="Hello from NOVA"),
-            _act("click_web", ref="e5"),
+            _act("fill_web_field", ref="e6", text="Test User"),
+            _act("fill_web_field", ref="e9", text="test@example.com"),
+            _act("choose_web_option", ref="e10", option="Support"),  # the line around it
+            _act("fill_web_field", ref="e15", text="Hello from NOVA"),
+            _act("click_web", ref="e17"),
             _act("finish", status="done", summary="Sent the form.")]),
     Scenario(
         name="6 copy paragraph to Notepad",
@@ -219,29 +235,40 @@ SCENARIOS: list[Scenario] = [
             _act("finish", status="done", summary="Copied the paragraph into Notepad.")]),
     Scenario(
         name="7 create folder and move",
-        instruction="In {root} create a folder called Docs and move a.txt and b.txt into it.",
-        files={"a.txt": "A", "b.txt": "B", "c.pdf": "%PDF"}, check=_check_move,
+        # Like the PC: the approved folder is the parent of the folder the user names.
+        instruction="In {files} create a folder called Docs and move a.txt and b.txt into it.",
+        files={"files/a.txt": "A", "files/b.txt": "B", "files/c.pdf": "%PDF"},
+        check=_check_move,
         ideal=lambda root: [
             _plan(("Create Docs", "create_folder"), ("Move the files", "move_files"),
                   ("Report", "finish")),
-            _act("create_folder", path=str(root / "Docs")),
-            _act("move_files", sources=[str(root / "a.txt"), str(root / "b.txt")],
-                 destination_folder=str(root / "Docs")),
+            _act("create_folder", path=str(root / "files" / "Docs")),
+            _act("move_files", sources=[str(root / "files" / "a.txt"),
+                                        str(root / "files" / "b.txt")],
+                 destination_folder=str(root / "files" / "Docs")),
             _act("finish", status="done", summary="Done.")]),
     Scenario(
         name="8 rename and delete",
-        instruction="In {root} rename c.pdf to report.pdf, then delete Docs\\b.txt.",
-        files={"Docs/a.txt": "A", "Docs/b.txt": "B", "c.pdf": "%PDF"},
+        instruction="In {files} rename c.pdf to report.pdf, then delete Docs\\b.txt.",
+        files={"files/Docs/a.txt": "A", "files/Docs/b.txt": "B", "files/c.pdf": "%PDF"},
         check=_check_rename_delete,
         ideal=lambda root: [
             _plan(("Rename", "rename_file"), ("Delete", "delete_files"), ("Report", "finish")),
-            _act("rename_file", path=str(root / "c.pdf"), new_name="report.pdf"),
+            _act("rename_file", path=str(root / "files" / "c.pdf"), new_name="report.pdf"),
+            # The real model dropped "files" from the path; NOVA's hint names the right one.
             _act("delete_files", paths=[str(root / "Docs" / "b.txt")]),
+            _act("delete_files", paths=[str(root / "files" / "Docs" / "b.txt")]),
             _act("finish", status="done", summary="Done.")]),
     Scenario(
         name="9 read picture (OCR)",
         instruction="Read all the text in the Photos window and tell me exactly what it says.",
-        windows=[("photos", "ocr.png", "\n".join(OCR_LINES))], check=_check_ocr,
+        # Like Windows 11 Photos: the readable text is only buttons and file details.
+        windows=[("photos", "ocr.png", "\n".join(OCR_LINES),
+                  "ocr.png Minimize Maximize Close See all photos Zoom in Zoom out Rotate "
+                  "Delete Info PNG 1400 x 500 27.2 KB",
+                  ["Minimize", "Maximize", "Close", "See all photos", "Zoom in", "Zoom out",
+                   "Rotate", "Delete", "Info"])],
+        check=_check_ocr,
         ideal=lambda root: [
             _plan(("Go to Photos", "focus_window"), ("Read it", "read_window"),
                   ("Tell the user", "finish")),
@@ -257,8 +284,9 @@ def prepare(scenario: Scenario, root: Path, fc: FakeComputer) -> ScreenBrowser:
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
-    for app, title, ocr in scenario.windows:
-        w = FakeWindow(handle=next(fc._ids), app=app, title=title, ocr_text=ocr)
+    for app, title, ocr, text, buttons in scenario.windows:
+        w = FakeWindow(handle=next(fc._ids), app=app, title=title, ocr_text=ocr, text=text,
+                       elements=[UIElement(name=b, control_type="Button") for b in buttons])
         fc.windows.append(w)
         fc.focused = w.handle
     return ScreenBrowser(dict(scenario.pages), fc)

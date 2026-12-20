@@ -183,3 +183,20 @@ def test_read_keeps_inline_links_in_their_sentence(browser, site):
     assert browser.read(3000).text.splitlines() == [
         "## News", "Read our story and stay calm.", "First line", "Second line",
         "- One", "- Two items", "[button] Subscribe"]
+
+
+def test_a_line_around_one_field_means_that_field(browser, site):
+    """On the PC the model used the paragraph around the Topic list instead of the list."""
+    browser.open(site.url + "/form.html")
+    snap = browser.snapshot(3000).text
+    line_ref = None
+    for line in snap.splitlines():
+        if line.strip().startswith("- paragraph") and "[ref=" in line:
+            refs = line.split("[ref=")[1].split("]")[0]
+            if browser.element(refs).tag == "select":
+                line_ref = refs
+    assert line_ref, snap
+    assert browser.choose(line_ref, "Support") == "Support"
+    name_line = _ref(snap, "paragraph")  # the first paragraph holds the name field
+    assert browser.element(name_line).label.startswith("Full name")
+    assert browser.fill(name_line, "Test User") == "Test User"

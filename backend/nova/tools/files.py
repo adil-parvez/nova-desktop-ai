@@ -35,6 +35,43 @@ def _list(paths: list[Path]) -> str:
     return "; ".join(p.name for p in paths)
 
 
+def where_is(ctx: ToolContext, missing: Path) -> str:
+    """Help after a wrong path: the likely right one, and what the nearest folder holds.
+
+    Seen with the real model: asked about D:\\...\\nova-test\\files, it looked for
+    D:\\...\\nova-test\\Docs, dropping "files" from the path."""
+    want = [p.lower() for p in missing.parts[-2:]]
+    best: list[tuple[int, int, Path]] = []
+    seen = 0
+    text = os.path.normcase(ctx.instruction or "")
+    for root in ctx.folders.approved:
+        for dirpath, dirnames, filenames in os.walk(root):
+            depth = len(Path(dirpath).relative_to(root).parts)
+            if depth >= 4:
+                dirnames[:] = []
+            for name in dirnames + filenames:
+                seen += 1
+                if name.lower() != want[-1]:
+                    continue
+                cand = Path(dirpath) / name
+                score = 2 if len(want) == 2 and cand.parent.name.lower() == want[0] else 1
+                named = 1 if os.path.normcase(str(cand.parent)) in text else 0
+                best.append((score, named, cand))
+            if seen > 5000:
+                break
+    hint = ""
+    if best:
+        best.sort(key=lambda t: (-t[0], -t[1], len(str(t[2]))))
+        hint = f" Did you mean {best[0][2]}?"
+    parent = missing.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if parent.is_dir() and any(is_inside(parent, r) for r in ctx.folders.approved):
+        names = sorted(e.name + ("\\" if e.is_dir() else "") for e in parent.iterdir())[:30]
+        hint += f" {parent} contains: {', '.join(names) or '(nothing)'}."
+    return hint
+
+
 def _check_all(ctx: ToolContext, raws: list[str]) -> list[Path]:
     return [ctx.folders.check(r) for r in raws]
 
@@ -55,7 +92,7 @@ class ListFolder(Tool):
         except PathRejected as e:
             return _deny(self.describe(a), str(e))
         if not p.is_dir():
-            return _deny(self.describe(a), f"{p} is not a folder.")
+            return _deny(self.describe(a), f"{p} is not a folder." + where_is(ctx, p))
         return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
     async def run(self, a, ctx):
@@ -126,10 +163,10 @@ class _Transfer(Tool):
             return _deny(desc, str(e))
         missing = [s for s in srcs if not s.exists()]
         if missing:
-            return _deny(desc, f"Not found: {_list(missing)}.")
+            return _deny(desc, f"Not found: {missing[0]}." + where_is(ctx, missing[0]))
         if not dest.is_dir():
             return _deny(desc, f"{dest} is not an existing folder. Create it first with "
-                               "create_folder.")
+                               "create_folder." + where_is(ctx, dest))
         if self.verb == "move" and any(_is_root(ctx, s) for s in srcs):
             return _deny(desc, "An approved folder itself cannot be moved.")
         if any(s.is_dir() and is_inside(dest, s) for s in srcs):
@@ -201,7 +238,7 @@ class RenameFile(Tool):
         except PathRejected as e:
             return _deny(desc, str(e))
         if not p.exists():
-            return _deny(desc, f"{p} was not found.")
+            return _deny(desc, f"{p} was not found." + where_is(ctx, p))
         if _is_root(ctx, p):
             return _deny(desc, "An approved folder itself cannot be renamed.")
         if _BAD_NAME.search(a.new_name) or a.new_name.strip(" .") != a.new_name or \
@@ -244,7 +281,7 @@ class DeleteFiles(Tool):
             return _deny(desc, str(e))
         missing = [p for p in paths if not p.exists()]
         if missing:
-            return _deny(desc, f"Not found: {_list(missing)}.")
+            return _deny(desc, f"Not found: {missing[0]}." + where_is(ctx, missing[0]))
         if any(_is_root(ctx, p) for p in paths):
             return _deny(desc, "An approved folder itself cannot be deleted.")
         return Assessment(risk=Risk.CONFIRM, description=f"{desc}: {_list(paths)}")

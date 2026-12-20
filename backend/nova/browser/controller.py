@@ -189,6 +189,11 @@ _ELEMENT_JS = """e => {
   };
 }"""
 
+_CONTROLS = ("input:not([type=hidden]), select, textarea, button, a[href], "
+             "[contenteditable=''], [contenteditable='true']")
+_WRAPS_ONE_CONTROL_JS = (f"e => !e.matches({_CONTROLS!r}) && "
+                         f"e.querySelectorAll({_CONTROLS!r}).length === 1")
+
 # The page's text, one line per heading, paragraph, list item or standalone link, marked
 # "# " (heading), "- " (list item), "[link] " and "[button] ". With plain text the model could
 # not tell a page's heading and link from its paragraph and copied all three.
@@ -389,6 +394,14 @@ class PlaywrightBrowser:
         except Exception as e:  # noqa: BLE001
             raise AutomationError(f"There is no part {ref} on the page now. Call "
                                   "list_page_parts again.") from e
+        # On a real page the model picked the line around a drop-down ("Topic", a <p> with
+        # a <label>) instead of the drop-down inside it. A part that is not a control but
+        # holds exactly one control means that control: inspect and act on it instead.
+        try:
+            if loc.first.evaluate(_WRAPS_ONE_CONTROL_JS):
+                return loc.first.locator(_CONTROLS).first
+        except Exception:  # noqa: BLE001 - keep the part itself
+            pass
         return loc
 
     # ------------------------------------------------------------ reading
@@ -568,6 +581,8 @@ class FakePage(BaseModel):
     parts: dict[str, WebElement] = {}
     signals: PageSignals = PageSignals()
     results: list[SearchResult] = []
+    # ref of a part around a control (e.g. a labelled line) -> ref of that control
+    wrappers: dict[str, str] = {}
     # ref -> host to go to when clicked
     links: dict[str, str] = {}
 
@@ -612,9 +627,13 @@ class FakeBrowser:
                  for r, p in c.parts.items()]
         return PageText(url=c.url, title=c.title, text="\n".join(lines)[:char_budget])
 
+    def _resolve(self, ref: str) -> str:
+        return self._cur().wrappers.get(ref, ref)
+
     def element(self, ref: str) -> WebElement:
         c = self._cur()
-        if check_ref(ref) not in c.parts:
+        ref = self._resolve(check_ref(ref))
+        if ref not in c.parts:
             raise AutomationError(f"There is no part {ref} on the page now. Call list_page_parts again.")
         return c.parts[ref]
 
@@ -629,6 +648,7 @@ class FakeBrowser:
 
     def click(self, ref: str) -> PageText:
         self.element(ref)
+        ref = self._resolve(ref)
         self.clicked.append(ref)
         c = self._cur()
         if ref in c.links:
@@ -637,6 +657,7 @@ class FakeBrowser:
 
     def fill(self, ref: str, text: str) -> str:
         el = self.element(ref)
+        ref = self._resolve(ref)
         if not el.editable:
             raise AutomationError(f"{ref} is not a field that can be filled.")
         self.values[ref] = text
@@ -644,6 +665,7 @@ class FakeBrowser:
 
     def choose(self, ref: str, option: str) -> str:
         el = self.element(ref)
+        ref = self._resolve(ref)
         if option not in el.options:
             raise AutomationError(f"Could not choose '{option}' in {ref}.")
         self.values[ref] = option

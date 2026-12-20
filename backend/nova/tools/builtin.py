@@ -319,6 +319,28 @@ async def _would_replace_all(ctx: ToolContext, handle: int) -> bool:
 
 
 _OCR_BELOW_CHARS = 20
+_IMAGE_TITLE = re.compile(r"\.(png|jpe?g|gif|bmp|tiff?|webp|heic)\b", re.I)
+_IMAGE_APPS = {"photos", "paint", "snipping tool", "microsoft.photos"}
+
+
+async def _mostly_controls(ctx: ToolContext, fg, text: str) -> bool:
+    """True when a window's readable text is only its buttons and menus, or it shows a
+    picture. Seen on a real PC: Photos' button names (Minimize, Zoom, ...) were taken for
+    the picture's text, so OCR never ran and the answer was wrong."""
+    from nova.computer.apps import app_name
+
+    if _IMAGE_TITLE.search(fg.title or "") or app_name(fg.process).lower() in _IMAGE_APPS:
+        return True
+    try:
+        controls = await ctx.auto(ctx.computer.reader.list_elements, fg.handle, 150)
+    except AutomationError:
+        return False
+    rest = text
+    for el in sorted(controls, key=lambda e: len(e.name or ""), reverse=True):
+        if el.name and el.control_type not in ("Document", "Edit", "Text"):
+            rest = rest.replace(el.name, " ")
+    rest = rest.replace(fg.title or "", " ")
+    return len(re.sub(r"\s+", "", rest)) < _OCR_BELOW_CHARS
 _NO_CHANGE = (" Nothing in the window seems to have changed; check whether it worked before "
               "going on.")
 
@@ -576,7 +598,7 @@ class ReadWindow(Tool):
             return ToolResult(ok=False, message="No window is in front.")
         budget = ctx.settings.agent.observation_char_budget
         text = "" if a.ocr else await ctx.auto(ctx.computer.reader.window_text, fg.handle, budget)
-        if len(text.strip()) >= _OCR_BELOW_CHARS:
+        if len(text.strip()) >= _OCR_BELOW_CHARS and not await _mostly_controls(ctx, fg, text):
             return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text}",
                               data={"text": text})
         # Little or no accessible text (images, custom-drawn apps): read the pixels instead.

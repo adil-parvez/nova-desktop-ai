@@ -49,7 +49,7 @@ async def run_one(scenario: Scenario, model: str | None, base: Path) -> dict:
         svc.settings.model.reasoning_model = model
     svc.db.add_folder(str(root.resolve()))
     t0 = time.monotonic()
-    rt = svc.engine.start(scenario.instruction.format(root=root))
+    rt = svc.engine.start(scenario.instruction.format(root=root, files=root / "files"))
 
     async def approve_all():  # the screen and browser are simulated, so approve everything
         while rt.status not in TERMINAL:
