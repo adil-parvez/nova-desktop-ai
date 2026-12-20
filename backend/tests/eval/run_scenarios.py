@@ -23,9 +23,25 @@ from tests.eval.scenarios import SCENARIOS, Scenario, prepare
 TERMINAL = ("completed", "failed", "needs_user", "cancelled", "timeout", "error")
 
 
+def _use_fake_trash(folder: Path) -> None:
+    """Deleted test files go to a temporary folder, not the user's Recycle Bin."""
+    import shutil
+    import uuid
+
+    import send2trash
+
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def fake(path):
+        shutil.move(str(path), folder / f"{uuid.uuid4().hex[:8]}-{Path(path).name}")
+
+    send2trash.send2trash = fake
+
+
 async def run_one(scenario: Scenario, model: str | None, base: Path) -> dict:
     root = base / "files"
     root.mkdir(parents=True)
+    _use_fake_trash(base / "trash")
     computer, fc = fake_backend()
     browser = prepare(scenario, root, fc)
     svc = build_services(base / "data", computer=computer, browser=browser)

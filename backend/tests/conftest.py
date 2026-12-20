@@ -96,6 +96,26 @@ def finish(summary: str = "All done.", status: str = "done") -> dict:
     return act("finish", status=status, summary=summary)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_recycle_bin(monkeypatch):
+    """On Windows and macOS send2trash uses the real Recycle Bin / Trash; tests must not
+    fill the user's (seen on the PC: 12 test files). Move "deleted" items to a temp folder."""
+    import sys
+
+    if sys.platform.startswith("linux"):
+        return  # Linux already uses TRASH_HOME
+    import shutil
+    import uuid
+
+    import send2trash
+
+    def fake(path):
+        dest = TRASH_HOME / f"{uuid.uuid4().hex[:8]}-{Path(path).name}"
+        shutil.move(str(path), dest)
+
+    monkeypatch.setattr(send2trash, "send2trash", fake)
+
+
 @pytest.fixture
 def approved(tmp_path: Path) -> Path:
     d = tmp_path / "Approved"

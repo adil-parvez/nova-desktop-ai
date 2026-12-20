@@ -189,6 +189,45 @@ _ELEMENT_JS = """e => {
   };
 }"""
 
+# The page's text, one line per heading, paragraph, list item or standalone link, marked
+# "# " (heading), "- " (list item), "[link] " and "[button] ". With plain text the model could
+# not tell a page's heading and link from its paragraph and copied all three.
+_READ_JS = """() => {
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SELECT', 'svg']);
+  const BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,div,table,ul,ol,section,article,form,header,footer';
+  const vis = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const inline = el => ['inline', 'inline-block', 'contents'].includes(getComputedStyle(el).display);
+  const out = [];
+  const walk = el => {
+    let parts = [];
+    const flush = () => {
+      const t = clean(parts.map(p => p.text).join(''));
+      const real = parts.filter(p => clean(p.text));
+      if (t) out.push(real.length === 1 && real[0].mark ? real[0].mark + t : t);
+      parts = [];
+    };
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3) { parts.push({text: n.textContent}); continue; }
+      if (n.nodeType !== 1 || SKIP.has(n.tagName) || !vis(n)) continue;
+      if (n.tagName === 'BR') { flush(); continue; }
+      if (inline(n) && !n.querySelector(BLOCKS)) {
+        const mark = n.tagName === 'A' ? '[link] ' : n.tagName === 'BUTTON' ? '[button] ' : '';
+        parts.push({text: ' ' + n.innerText + ' ', mark});
+        continue;
+      }
+      flush();
+      const t = clean(n.innerText);
+      if (/^H[1-6]$/.test(n.tagName)) { if (t) out.push('#'.repeat(+n.tagName[1]) + ' ' + t); }
+      else if (n.tagName === 'LI' && !n.querySelector('ul,ol,p,div')) { if (t) out.push('- ' + t); }
+      else walk(n);
+    }
+    flush();
+  };
+  if (document.body) walk(document.body);
+  return out.join('\\n');
+}"""
+
 # Result titles, links and snippets from a search results page. Plain page text starts with
 # menus (DuckDuckGo lists every region first), and on a real PC the model took a snippet for
 # a title, so results are read from the page structure instead.
@@ -369,7 +408,9 @@ class PlaywrightBrowser:
     def read(self, char_budget: int) -> PageText:
         page = self._current()
         try:
-            text = page.inner_text("body", timeout=10000)
+            text = page.evaluate(_READ_JS)
+            if not (text or "").strip():  # e.g. a page still building: plain text instead
+                text = page.inner_text("body", timeout=10000)
         except Exception as e:  # noqa: BLE001
             raise self._closed(e) or AutomationError(f"Could not read the page: {e}") from e
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]

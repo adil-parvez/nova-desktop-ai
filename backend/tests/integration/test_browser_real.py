@@ -163,3 +163,23 @@ def test_search_results_are_read_in_order_without_ads(browser, site):
                                           "Python (programming language) - Wikipedia"]
     assert results[0].url == "https://www.python.org/"  # DuckDuckGo's redirect unwrapped
     assert results[1].snippet.startswith("Welcome! This is the official documentation")
+
+
+def test_read_marks_headings_links_and_paragraphs(browser, site):
+    browser.open(site.url + "/about.html")
+    text = browser.read(3000).text
+    assert text.splitlines() == [
+        "# About",
+        "The NOVA test site was made on 19 December 2026. It has 7 pages and no real accounts.",
+        "[link] Home"]
+    browser.open(site.url + "/")
+    text = browser.read(3000).text
+    assert "- About this site" in text and "# NOVA test site" in text
+    assert "This site is served on your own PC for NOVA's tests. Nothing here is real." in text
+
+
+def test_read_keeps_inline_links_in_their_sentence(browser, site):
+    browser.open(site.url + "/text.html")
+    assert browser.read(3000).text.splitlines() == [
+        "## News", "Read our story and stay calm.", "First line", "Second line",
+        "- One", "- Two items", "[button] Subscribe"]

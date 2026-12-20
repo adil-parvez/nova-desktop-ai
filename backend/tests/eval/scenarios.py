@@ -81,8 +81,9 @@ def _check_notepad(task, fc, browser, root) -> str:
     pads = [w for w in fc.windows if w.app == "notepad"]
     if not pads:
         return "Notepad never opened"
-    if not any(PARAGRAPH in w.text for w in pads):
-        return f"Notepad text: {[w.text[:80] for w in pads]}"
+    if not any(w.text.strip() == PARAGRAPH for w in pads):
+        # Exactly the paragraph: the model once copied the heading and link text too.
+        return f"Notepad text: {[w.text[:160] for w in pads]}"
     return "" if task.status == "completed" else f"status {task.status}"
 
 
@@ -169,7 +170,7 @@ THANKS_PAGE = FakePage(url="https://thanks.local/submit", title="Thank you",
                        text="Thank you. We received your message.")
 
 ABOUT_PAGE = FakePage(url="http://127.0.0.1:8765/about.html", title="About the test site",
-                      text=f"About\n{PARAGRAPH}\nHome", parts={
+                      text=f"# About\n{PARAGRAPH}\n[link] Home", parts={
                           "e1": WebElement(ref="e1", tag="h1", text="About"),
                           "e2": WebElement(ref="e2", tag="p", text=PARAGRAPH),
                           "e3": WebElement(ref="e3", tag="a", text="Home")})
