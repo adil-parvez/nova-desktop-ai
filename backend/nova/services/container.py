@@ -10,6 +10,7 @@ from nova.agent.engine import AgentEngine
 from nova.ai.base import ReasoningProvider
 from nova.ai.manager import ModelManager
 from nova.ai.ollama import OllamaProvider
+from nova.ai.vision import VisionService
 from nova.browser.controller import BrowserController, FakeBrowser, PlaywrightBrowser
 from nova.computer.base import ComputerBackend
 from nova.config import AppSettings
@@ -31,6 +32,7 @@ class Services:
     computer: ComputerBackend
     browser: BrowserController
     engine: AgentEngine
+    vision: VisionService | None = None
 
     def apply_settings(self, s: AppSettings) -> None:
         """Settings objects are shared by reference, so update them in place."""
@@ -71,9 +73,12 @@ def build_services(data_dir: Path, *, computer: ComputerBackend | None = None,
     if browser is None:
         browser = PlaywrightBrowser(data_dir / "browser-profile") if sys.platform == "win32" \
             else FakeBrowser()
+    # The vision model is served by the same local provider when it can take pictures.
+    vision = VisionService(provider, models, settings.model) \
+        if hasattr(provider, "vision_json") else None
     engine = AgentEngine(db=db, bus=bus, approvals=approvals, models=models,
                          registry=default_registry(), computer=computer, browser=browser,
-                         settings=settings, data_dir=data_dir)
+                         settings=settings, data_dir=data_dir, vision=vision)
     return Services(data_dir=data_dir, db=db, bus=bus, settings=settings, provider=provider,
                     models=models, approvals=approvals, computer=computer, browser=browser,
-                    engine=engine)
+                    engine=engine, vision=vision)

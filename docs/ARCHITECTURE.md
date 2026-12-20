@@ -14,6 +14,7 @@
 | `ai/base.py` | `ReasoningProvider` and `VisionProvider` interfaces (kept separate so text models never get images) |
 | `ai/ollama.py` | Ollama REST client: `/api/version`, `/api/tags`, `/api/ps`, `/api/pull`, `/api/delete`, `/api/chat` with JSON-schema `format` |
 | `ai/manager.py` | Readiness, missing-model detection, unloads other models before a task |
+| `ai/vision.py` | Optional vision model (Phase 2): checks it is on, downloaded and that 4 GB of memory is free, unloads the reasoning model first, asks for a point (Qwen3-VL's 0-1000 scale) or an answer, and unloads itself right after (`keep_alive` 0) |
 | `agent/engine.py` | The agent loop |
 | `agent/prompts.py` | Planner and actor prompts, kept short for a 4B model |
 | `agent/focus.py` | Tool groups per task (files, web, desktop) and the plan tracker that tells the model which planned step is next |
@@ -21,6 +22,7 @@
 | `tools/base.py` | Tool, risk levels, registry, JSON schema for one action |
 | `tools/builtin.py` | The 16 core tools (apps, keyboard, mouse, windows, files, open/read page) |
 | `tools/files.py` | Phase 2 file tools inside approved folders: list, create folder, copy, move, rename, delete to Recycle Bin |
+| `tools/vision.py` | Phase 2 vision tools, offered only when vision is on: `find_by_look` (vision point, then what UI Automation or the page says is there), `click_found`, `look_at_screen` |
 | `tools/web.py` | Phase 2 web tools: `list_page_parts`, `click_web`, `fill_web_field`, `choose_web_option`, `press_web_key`, `scroll_web`, `go_back`, `list_tabs`, `switch_tab`, `search_web` |
 | `computer/base.py` | Automation interfaces |
 | `computer/windows.py` | Windows implementation: UI Automation (controls with toggle, expand, selection and value states), SendInput/UIA text entry, mss screenshots, Windows.Media.Ocr for windows without accessible text |
@@ -63,6 +65,8 @@ The model never runs code. It can only pick one of the registered tools, and eve
 ## Model configuration
 
 Default `qwen3:4b`, context 8192, temperature 0.2 per step and 0.4 for planning, thinking off, kept loaded 10 minutes after the last task. All configurable in Settings or `/api/settings`.
+
+Optional vision model `qwen3-vl:4b` (off by default, `model.vision_enabled`): context 4096, temperature 0, pictures at most 1024 pixels wide (a window's area on the desktop, the visible page in NOVA's browser). A vision step goes: unload the reasoning model, check free memory (4 GB by default), one request with the picture, unload the vision model; the next reasoning step loads Qwen3 4B again. The vision answer is a point; NOVA then asks UI Automation (`element_at`, which climbs from an icon to the button around it) or the page (`elementFromPoint`, marked so the click finds exactly that part) what is really there, and the click's safety check uses that.
 
 ## Known design limits (Phase 1)
 

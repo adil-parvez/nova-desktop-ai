@@ -162,6 +162,24 @@ def test_calculator_buttons(wc):
     assert "Equals" in names
 
 
+def test_vision_window_picture_and_control_at_a_point(wc):
+    """Package 3: a picture of just one window for the vision model, and what UI Automation
+    says is at a point of it (only read; nothing is clicked)."""
+    w = _launch(wc, "calculator")
+    time.sleep(1.5)
+    shot = wc.capture_window(w.handle, 1024, 80)
+    assert shot.jpeg[:2] == b"\xff\xd8" and shot.width <= 1024
+    seven = next(e for e in wc.list_elements(w.handle, 150) if e.name == "Seven")
+    cx, cy = seven.rect.center
+    # The point given as a fraction of the picture maps back to the same screen point.
+    fx = (cx - shot.left) / shot.original_width
+    fy = (cy - shot.top) / shot.original_height
+    assert shot.to_screen(fx, fy) == (cx, cy)
+    el = wc.element_at(cx, cy)
+    print("At Seven's centre:", el.describe() if el else None)
+    assert el is not None and el.name == "Seven" and el.control_type == "Button"
+
+
 def test_screenshot(wc):
     shot = wc.capture(1280, 70)
     assert shot.width <= 1280 and shot.jpeg[:2] == b"\xff\xd8"

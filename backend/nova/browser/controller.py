@@ -20,7 +20,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 
 from pydantic import BaseModel
 
-from nova.computer.base import AutomationError
+from nova.computer.base import AutomationError, Screenshot
 
 
 class PageText(BaseModel):
@@ -127,6 +127,11 @@ class BrowserController(Protocol):
     def tabs(self) -> list[TabInfo]: ...
     def switch_tab(self, index: int) -> PageText: ...
     def set_download_dir(self, folder: Path | None) -> None: ...
+    # Optional vision (package 3): a picture of the visible page, the part at a point of it
+    # (marked so it can be clicked), and a click on that marked part.
+    def screenshot(self, max_width: int, jpeg_quality: int) -> Screenshot: ...
+    def element_at(self, x: int, y: int) -> WebElement | None: ...
+    def click_found(self) -> PageText: ...
     def close(self) -> None: ...
 
 
@@ -215,6 +220,20 @@ _CONTROLS = ("input:not([type=hidden]), select, textarea, button, a[href], "
              "[contenteditable=''], [contenteditable='true']")
 _WRAPS_ONE_CONTROL_JS = (f"e => !e.matches({_CONTROLS!r}) && "
                          f"e.querySelectorAll({_CONTROLS!r}).length === 1")
+
+# The part at a point of the page: climb from what was hit (often an icon inside a button)
+# to the clickable part around it, and mark it so a later click finds exactly that part.
+_LOOK_ATTR = "data-nova-look"
+_AT_POINT_JS = """([x, y]) => {
+  document.querySelectorAll('[data-nova-look]').forEach(e => e.removeAttribute('data-nova-look'));
+  const hit = document.elementFromPoint(x, y);
+  if (!hit) return null;
+  const el = hit.closest('a[href], button, input, select, textarea, summary, label, ' +
+    '[role=button], [role=link], [role=menuitem], [role=tab], [role=checkbox], [role=switch], ' +
+    '[onclick], [tabindex]') || hit;
+  el.setAttribute('data-nova-look', '1');
+  return el;
+}"""
 
 # The fields of the form a part belongs to, with their current values, so NOVA can check
 # them before sending (the real model once sent a form with the message left empty).
@@ -565,6 +584,57 @@ class PlaywrightBrowser:
             loc.first.click(timeout=10000)
         except Exception as e:  # noqa: BLE001
             raise self._closed(e) or AutomationError(f"Could not click {ref}: {e}") from e
+        return self._after_click(page, before, new_tab)
+
+    def screenshot(self, max_width: int, jpeg_quality: int) -> Screenshot:
+        import io
+
+        from PIL import Image
+
+        page = self._current()
+        try:
+            raw = page.screenshot(type="jpeg", quality=90, scale="css", timeout=15000)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not take a picture of the page: "
+                                                     f"{e}") from e
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        ow, oh = img.size
+        if ow > max_width:
+            img = img.resize((max_width, int(oh * max_width / ow)))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=jpeg_quality)
+        return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
+                          original_width=ow, original_height=oh)
+
+    def element_at(self, x: int, y: int) -> WebElement | None:
+        page = self._current()
+        try:
+            handle = page.evaluate_handle(_AT_POINT_JS, [x, y])
+            el = handle.as_element()
+            if el is None:
+                return None
+            info = el.evaluate(_ELEMENT_JS)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not inspect the page: {e}") from e
+        return WebElement(ref="(found by look)", **info)
+
+    def click_found(self) -> PageText:
+        page = self._current()
+        loc = page.locator(f"[{_LOOK_ATTR}]")
+        before = len(self._ctx.pages) if self._ctx is not None else 0
+        try:
+            if loc.count() == 0:
+                raise AutomationError("The part NOVA found is not on the page any more (the page "
+                                      "changed). Use find_by_look again.")
+            new_tab = (loc.first.get_attribute("target", timeout=2000) or "") == "_blank"
+            loc.first.click(timeout=10000)
+        except AutomationError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not click it: {e}") from e
+        return self._after_click(page, before, new_tab)
+
+    def _after_click(self, page, before: int, new_tab: bool) -> PageText:
         # Let a new tab (target=_blank or window.open) arrive; it becomes the current page.
         waited = 0
         while waited < (3000 if new_tab else 300):
@@ -665,6 +735,8 @@ class FakePage(BaseModel):
     wrappers: dict[str, str] = {}
     # ref -> host to go to when clicked
     links: dict[str, str] = {}
+    # ref -> (left, top, right, bottom) in page pixels, for vision tests (1280x800 page)
+    spots: dict[str, tuple[int, int, int, int]] = {}
 
 
 class FakeBrowser:
@@ -680,6 +752,7 @@ class FakeBrowser:
         self.clicked: list[str] = []
         self.pressed: list[str] = []
         self.download_dir: Path | None = None
+        self.looked: str | None = None  # ref marked by element_at
 
     def _go(self, host_or_url: str) -> PageText:
         u = normalise_url(host_or_url)
@@ -703,7 +776,9 @@ class FakeBrowser:
 
     def snapshot(self, char_budget: int) -> PageText:
         c = self._cur()
-        lines = [f"- {p.role or p.tag} \"{p.label or p.name or p.text}\" [ref={r}]"
+        # Like Playwright's snapshot: a part without a name has no quoted name.
+        lines = [f"- {p.role or p.tag}" + (f" \"{n}\"" if (n := p.label or p.name or p.text)
+                                            else "") + f" [ref={r}]"
                  for r, p in c.parts.items()]
         return PageText(url=c.url, title=c.title, text="\n".join(lines)[:char_budget])
 
@@ -797,6 +872,34 @@ class FakeBrowser:
 
     def set_download_dir(self, folder: Path | None) -> None:
         self.download_dir = folder
+
+    def screenshot(self, max_width: int, jpeg_quality: int) -> Screenshot:
+        import io
+
+        from PIL import Image
+
+        self._cur()
+        img = Image.new("RGB", (min(1280, max_width), min(800, int(800 * max_width / 1280))),
+                        (250, 250, 250))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=jpeg_quality)
+        return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
+                          original_width=1280, original_height=800)
+
+    def element_at(self, x: int, y: int) -> WebElement | None:
+        self.looked = None
+        for ref, (left, top, right, bottom) in self._cur().spots.items():
+            if left <= x < right and top <= y < bottom:
+                self.looked = ref
+                return self._cur().parts[ref].model_copy(update={"ref": "(found by look)"})
+        return None
+
+    def click_found(self) -> PageText:
+        if self.looked is None or self.looked not in self._cur().parts:
+            raise AutomationError("The part NOVA found is not on the page any more (the page "
+                                  "changed). Use find_by_look again.")
+        ref, self.looked = self.looked, None
+        return self.click(ref)
 
     def close(self) -> None:
         self.current = None

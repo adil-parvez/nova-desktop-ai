@@ -23,10 +23,12 @@ WEB_TOOLS = ["open_web_page", "read_web_page", "search_web", "list_page_parts", 
 DESKTOP_TOOLS = ["launch_app", "list_windows", "focus_window", "close_window", "type_text",
                  "press_keys", "list_controls", "click_control", "set_control", "click_at",
                  "scroll", "read_window", "take_screenshot", "save_file"]
+# Optional vision tools: offered only when vision is on, for screen and web tasks.
+VISION_TOOLS = ["find_by_look", "click_found", "look_at_screen"]
 # Steps that take one action per form field.
 _REPEATABLE = {"fill_web_field", "choose_web_option"}
 # Results worth keeping in full for the answer or a later step.
-INFO_TOOLS = {"search_web", "read_web_page", "read_window", "list_folder"}
+INFO_TOOLS = {"search_web", "read_web_page", "read_window", "list_folder", "look_at_screen"}
 
 _URL = re.compile(r"(https?://|www\.)\S+|\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|dev|app|"
                   r"edu|gov|co|uk|bd|info|test)\b", re.I)
@@ -55,7 +57,7 @@ def task_kinds(instruction: str) -> set[str]:
     return kinds
 
 
-def tools_for(kinds: set[str], available: list[str]) -> list[str]:
+def tools_for(kinds: set[str], available: list[str], *, vision: bool = False) -> list[str]:
     wanted = set()
     if "files" in kinds:
         wanted.update(FILE_TOOLS)
@@ -63,6 +65,8 @@ def tools_for(kinds: set[str], available: list[str]) -> list[str]:
         wanted.update(WEB_TOOLS)
     if "desktop" in kinds:
         wanted.update(DESKTOP_TOOLS)
+    if vision and kinds & {"desktop", "web"}:
+        wanted.update(VISION_TOOLS)
     wanted.add("finish")
     return [n for n in available if n in wanted]
 
@@ -213,6 +217,18 @@ def repair_plan(steps: list[str], tools: list[str], *, launches: dict[str, str],
         if "click_web" not in have and re.search(r"\b(send|submit)\b", instruction, re.I):
             add.append(("Send the form", "click_web"))
         out[end:end] = add
+    # 5. Something found by its look is clicked with click_found right after, when the
+    # user asked for a click.
+    if re.search(r"\b(click|press|tap|open)\b", instruction, re.I):
+        fixed: list[tuple[str, str]] = []
+        for i, (step, tool) in enumerate(out):
+            fixed.append((step, tool))
+            nxt = out[i + 1][1] if i + 1 < len(out) else ""
+            if tool == "find_by_look" and nxt != "click_found":
+                fixed.append(("Click what was found", "click_found"))
+        out = [p for i, p in enumerate(fixed)
+               if not (p[1] in ("click_at", "click_control") and i > 0
+                       and fixed[i - 1][1] == "click_found")]
     if not out or out[-1][1] != "finish":
         out.append(("Tell the user the result", "finish"))
     return [s for s, _ in out], [t for _, t in out]

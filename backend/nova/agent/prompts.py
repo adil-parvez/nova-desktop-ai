@@ -82,6 +82,19 @@ Rules:
 - Never try to get around a denied action."""
 
 
+VISION_RULES = """
+Vision tools (find_by_look, click_found, look_at_screen) use a slow vision model, a minute or
+more each. Use them only for something that list_controls or list_page_parts does not show by
+name, such as a button that is only an icon, or a question the text cannot answer. To click
+such a thing: find_by_look with a short description of how it looks and where it is, then
+click_found. Do not use click_at or click_control for it."""
+
+
+def tool_listing(listing: str, tools: list[str]) -> str:
+    """The tool list for a prompt, with the vision rules when vision tools are offered."""
+    return listing + (VISION_RULES if "find_by_look" in tools else "")
+
+
 def actor_user_message(instruction: str, plan: str, next_step: str, history: list[str],
                        info: list[str], observation: str, folders: list[str],
                        note: str | None = None) -> str:

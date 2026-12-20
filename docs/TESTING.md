@@ -13,6 +13,12 @@ model and prints what it chose:
     cd backend
     uv run python -m tests.eval.run_scenarios --repeat 2 --out scenario-results.json
 
+Scenario 10 (click an icon) uses a stand-in for the vision model, since the screen is
+simulated. To check the real vision model on real pictures of the local test site (Chrome or
+Edge runs hidden; nothing on the screen is touched; needs `qwen3-vl:4b` in Ollama):
+
+    uv run python -m tests.eval.vision_check --repeat 2 --out vision-results.json
+
 ## Phase 2 test report (in progress)
 
 ### PC round 1 (commit af72d55), 2026-12-20, through NOVA's own window

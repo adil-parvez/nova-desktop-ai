@@ -7,6 +7,7 @@ The Windows installer `NOVA-Desktop-AI-Setup.exe` is planned for Phase 5. It wil
 ## Testers (Phase 1)
 
 1. Install [Ollama for Windows](https://ollama.com/download) and run `ollama pull qwen3:4b` (about 2.5 GB).
+   Optional: the vision model for buttons that are only icons, `ollama pull qwen3-vl:4b` (about 3.3 GB, needs Ollama 0.12.7 or newer), or download it later in Settings > AI model and switch it on there.
 2. Install Python 3.12 via [uv](https://docs.astral.sh/uv/) and Node.js 22.
 3. `cd backend && uv sync`, then `cd ../desktop && npm install && npm run dev`.
 4. In NOVA, open Settings > Approved folders and add a folder (for example `Documents\NOVA`).

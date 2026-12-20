@@ -24,6 +24,7 @@ from nova.agent.prompts import (
     PLANNER_SYSTEM,
     actor_user_message,
     plan_schema,
+    tool_listing,
 )
 from nova.ai.base import AIError, ChatMessage, ModelMissing, ProviderUnavailable
 from nova.ai.manager import ModelManager
@@ -56,7 +57,8 @@ class RunningTask:
 
 
 # Read-only tools: running one again right away gives the same result.
-_READ_ONLY = INFO_TOOLS | {"list_page_parts", "list_controls", "list_windows", "list_tabs"}
+_READ_ONLY = INFO_TOOLS | {"list_page_parts", "list_controls", "list_windows", "list_tabs",
+                          "find_by_look"}
 
 
 _SEND_WORD = re.compile(r"\b(send|submit)\b", re.I)
@@ -149,8 +151,10 @@ class TaskStop(Exception):
 class AgentEngine:
     def __init__(self, *, db: Database, bus: EventBus, approvals: ApprovalBroker,
                  models: ModelManager, registry: ToolRegistry, computer: ComputerBackend,
-                 browser: BrowserController, settings: AppSettings, data_dir: Path):
+                 browser: BrowserController, settings: AppSettings, data_dir: Path,
+                 vision=None):
         self.db, self.bus, self.approvals, self.models = db, bus, approvals, models
+        self.vision = vision  # VisionService, or None when there is no vision provider
         self.registry, self.computer, self.browser = registry, computer, browser
         self.settings, self.data_dir = settings, data_dir
         self.automation = ThreadRunner("nova-automation", init_com=True)
@@ -206,7 +210,7 @@ class AgentEngine:
                            browser=self.browser, browser_runner=self.browser_runner,
                            settings=self.settings, folders=FolderGuard(self.db.list_folders()),
                            data_dir=self.data_dir, cancel=rt.cancel,
-                           instruction=rt.instruction)
+                           instruction=rt.instruction, vision=self.vision)
 
     async def _run(self, rt: RunningTask) -> None:
         summary, status, error = "", "error", None
@@ -273,7 +277,7 @@ class AgentEngine:
 
     async def _plan(self, rt: RunningTask, tools: list[str]) -> dict:
         folders = self.db.list_folders()
-        sys = PLANNER_SYSTEM.format(tools=self.registry.prompt_listing(tools),
+        sys = PLANNER_SYSTEM.format(tools=tool_listing(self.registry.prompt_listing(tools), tools),
                                     folders=", ".join(folders) or "(none)")
         messages = [ChatMessage(role="system", content=sys),
                     ChatMessage(role="user", content=rt.instruction)]
@@ -362,7 +366,7 @@ class AgentEngine:
     async def _next_action(self, rt, tracker: PlanTracker, history, observation, note,
                            tools: list[str], info: list[str]):
         folders = self.db.list_folders()
-        sys = ACTOR_SYSTEM.format(tools=self.registry.prompt_listing(tools))
+        sys = ACTOR_SYSTEM.format(tools=tool_listing(self.registry.prompt_listing(tools), tools))
         user = actor_user_message(rt.instruction, tracker.render(), tracker.next_step_text(),
                                   rt.hide(self._recent_history(history)), rt.hide(info),
                                   observation, folders, note)
@@ -412,7 +416,8 @@ class AgentEngine:
         await self.models.ensure_ready()
         await self.models.prepare_exclusive(self.settings.model.reasoning_model)
         kinds = task_kinds(rt.instruction)
-        focus = tools_for(kinds, self.registry.names())
+        focus = tools_for(kinds, self.registry.names(),
+                          vision=bool(self.vision is not None and self.vision.enabled))
         plan = await self._plan(rt, focus)
         if plan["steps"]:
             from nova.tools.builtin import APPS, _asked_to_save, required_launches
@@ -454,9 +459,9 @@ class AgentEngine:
                 narrowed = set(tracker.upcoming_tools()) | _tools_named_in(stuck_reason, focus)
                 if "desktop" in kinds and not tracker.finished:
                     narrowed.add("launch_app")
-                if "Did you mean" not in stuck_reason:
-                    # Keep the tool when the message offers a corrected call (a path hint);
-                    # the same arguments are still refused as a repeat.
+                if "Did you mean" not in stuck_reason and stuck_tool != "find_by_look":
+                    # Keep the tool when the message offers a corrected call (a path hint), or
+                    # for find_by_look, which may be tried with other words.
                     narrowed.discard(stuck_tool)
                 menu = [t for t in focus if t in narrowed or t == "finish"]
                 note = (note + " " if note else "") + (

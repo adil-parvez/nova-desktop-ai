@@ -152,6 +152,12 @@ class FakeComputer:
     def click_at(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
         with self.lock:
             self.log.append(f"click {x},{y} {button}{' double' if double else ''}")
+            w = self.focused_window()
+            el = self.element_at(x, y)
+            if w is not None and el is not None and el.name:
+                self.log.append(f"clicked {el.name}")
+                if w.app == "calculator":
+                    self._calc_press(w, el.name)
 
     def scroll(self, clicks: int, x: int | None = None, y: int | None = None) -> None:
         with self.lock:
@@ -220,6 +226,19 @@ class FakeComputer:
         with self.lock:
             return self._win(handle).ocr_text[:char_budget]
 
+    def element_at(self, x: int, y: int) -> UIElement | None:
+        with self.lock:
+            w = self.focused_window()
+            for el in (w.elements if w else []):
+                r = el.rect
+                if r and r.left <= x < r.right and r.top <= y < r.bottom:
+                    return el
+            return None
+
+    def window_rect(self, handle: int) -> Rect:
+        i = next(i for i, w in enumerate(self.windows) if w.handle == handle)
+        return Rect(left=100 + i * 40, top=100 + i * 40, right=900 + i * 40, bottom=700 + i * 40)
+
     # ---- ScreenCapture ----
     def capture(self, max_width: int, jpeg_quality: int) -> Screenshot:
         from PIL import Image, ImageDraw
@@ -239,6 +258,22 @@ class FakeComputer:
             img.save(buf, "JPEG", quality=jpeg_quality)
             return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
                               original_width=1920, original_height=1080)
+
+    def capture_window(self, handle: int, max_width: int, jpeg_quality: int) -> Screenshot:
+        from PIL import Image
+
+        with self.lock:
+            self._win(handle)
+            r = self.window_rect(handle)
+            full = self.capture(1920, 90)
+            img = Image.open(io.BytesIO(full.jpeg)).crop((r.left, r.top, r.right, r.bottom))
+            ow, oh = img.size
+            if ow > max_width:
+                img = img.resize((max_width, int(oh * max_width / ow)))
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=jpeg_quality)
+            return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
+                              original_width=ow, original_height=oh, left=r.left, top=r.top)
 
     # ---- FileDialogs ----
     def save_active_document(self, path: str, timeout_s: float) -> str:

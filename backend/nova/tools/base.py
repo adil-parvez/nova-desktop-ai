@@ -60,6 +60,8 @@ class ToolContext:
     warned_forms: set[str] = field(default_factory=set)
     form_checks: dict[str, int] = field(default_factory=dict)  # form -> wrong-value refusals
     form_sent: bool = False  # a form's submit button was clicked in this task
+    vision: Any = None  # VisionService when the optional vision model is set up
+    found: Any = None   # FoundTarget from the last find_by_look, for click_found
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(

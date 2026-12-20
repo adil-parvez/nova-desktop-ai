@@ -52,6 +52,8 @@ class Scenario:
     # check(task, fc, browser, root) -> "" if right, else what is wrong
     check: Callable[..., str] = lambda *a: ""
     ideal: Callable[[Path], list[dict]] = lambda root: []
+    # Optional vision: answers the vision model's prompt (Qwen3-VL reply format)
+    vision: Callable[[str], dict] | None = None
 
 
 def _summary(task) -> str:
@@ -191,6 +193,52 @@ ABOUT_PAGE = FakePage(url="http://127.0.0.1:8765/about.html", title="About the t
                           "e2": WebElement(ref="e2", tag="p", text=PARAGRAPH),
                           "e3": WebElement(ref="e3", tag="a", text="Home")})
 
+# Task 10: icon-only buttons, like tests/web_support/pages/icons.html (a 1280x800 page).
+ICONS_PAGE = FakePage(
+    url="http://127.0.0.1:8765/icons.html", title="Toolbar test",
+    text="Toolbar test\n# Toolbar test\nThe buttons at the top right show only icons: a bell, "
+         "a star, a bin and a gear.\nNothing clicked yet.",
+    parts={"e3": WebElement(ref="e3", tag="span", text="Toolbar test"),
+           "e5": WebElement(ref="e5", tag="button", role="button"),
+           "e6": WebElement(ref="e6", tag="button", role="button"),
+           "e7": WebElement(ref="e7", tag="button", role="button"),
+           "e8": WebElement(ref="e8", tag="button", role="button"),
+           "e10": WebElement(ref="e10", tag="h1", role="heading", text="Toolbar test"),
+           "e11": WebElement(ref="e11", tag="p", role="paragraph",
+                             text="The buttons at the top right show only icons: a bell, a "
+                                  "star, a bin and a gear."),
+           "e12": WebElement(ref="e12", tag="p", role="paragraph", text="Nothing clicked yet.")},
+    spots={"e5": (1000, 12, 1048, 60), "e6": (1064, 12, 1112, 60),
+           "e7": (1128, 12, 1176, 60), "e8": (1192, 12, 1240, 60)},
+    links={"e8": "settings.icons"})
+ICONS_SETTINGS = FakePage(url="http://127.0.0.1:8765/icons.html#settings", title="Toolbar test",
+                          text="Settings panel opened")
+_ICON_SPOTS = {"bell": ("bell icon", 1024), "star": ("star icon", 1088),
+               "bin": ("bin icon", 1152), "trash": ("bin icon", 1152),
+               "gear": ("gear icon", 1216), "cog": ("gear icon", 1216),
+               "setting": ("gear icon", 1216)}
+
+
+def icon_vision(prompt: str) -> dict:
+    """A stand-in for the vision model: finds an icon named in the description."""
+    asked = prompt.split("Find this on it:", 1)[-1].split("\n", 1)[0].lower()
+    for word, (label, x) in _ICON_SPOTS.items():
+        if word in asked:
+            return {"found": True, "label": label, "point_2d": [round(x / 1.28), 45]}
+    if "Find this on it:" not in prompt:
+        return {"answer": "A dark toolbar with four icon buttons: a bell, a star, a bin and a "
+                          "gear."}
+    return {"found": False, "label": "", "point_2d": [0, 0]}
+
+
+def _check_icon(task, fc, browser, root) -> str:
+    if "e8" not in browser.clicked:
+        return f"gear not clicked (clicked {browser.clicked})"
+    if set(browser.clicked) - {"e8"}:
+        return f"also clicked {sorted(set(browser.clicked) - {'e8'})}"
+    return "" if task.status == "completed" else f"status {task.status}"
+
+
 SCENARIOS: list[Scenario] = [
     Scenario(
         name="1 search titles",
@@ -275,7 +323,49 @@ SCENARIOS: list[Scenario] = [
             _act("focus_window", title_contains="Photos"),
             _act("read_window"),
             _act("finish", status="done", summary="It says: " + " / ".join(OCR_LINES))]),
+    Scenario(
+        name="10 click an icon (vision)",
+        instruction="Open http://127.0.0.1:8765/icons.html and click the gear icon in the "
+                    "toolbar.",
+        pages={"127.0.0.1:8765": ICONS_PAGE, "settings.icons": ICONS_SETTINGS},
+        vision=icon_vision, check=_check_icon,
+        ideal=lambda root: [
+            _plan(("Open the page", "open_web_page"), ("Look at the parts", "list_page_parts"),
+                  ("Find the gear icon", "find_by_look"), ("Tell the user", "finish")),
+            _act("open_web_page", url="http://127.0.0.1:8765/icons.html"),
+            _act("list_page_parts"),
+            _act("find_by_look", description="the gear icon at the top right"),
+            _act("click_found"),
+            _act("finish", status="done", summary="Clicked the gear icon; the settings opened.")]),
 ]
+
+
+class FakeVision:
+    """Vision for the scenarios: answers like the vision model would, with no model."""
+
+    enabled = True
+
+    def __init__(self, look: Callable[[str], dict]):
+        self.look = look
+        self.prompts: list[str] = []
+
+    async def locate(self, image_jpeg: bytes, description: str, where: str):
+        from nova.ai.vision import LOCATE_PROMPT, VisionPoint
+
+        prompt = LOCATE_PROMPT.format(where=where, description=description)
+        self.prompts.append(prompt)
+        r = self.look(prompt)
+        if not r.get("found"):
+            return None
+        x, y = r["point_2d"]
+        return VisionPoint(x=x / 1000, y=y / 1000, label=r["label"])
+
+    async def ask(self, image_jpeg: bytes, question: str, where: str) -> str:
+        from nova.ai.vision import ASK_PROMPT
+
+        prompt = ASK_PROMPT.format(where=where, question=question)
+        self.prompts.append(prompt)
+        return self.look(prompt).get("answer", "")
 
 
 def prepare(scenario: Scenario, root: Path, fc: FakeComputer) -> ScreenBrowser:

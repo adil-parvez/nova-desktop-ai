@@ -75,6 +75,14 @@ class Screenshot(BaseModel):
     height: int
     original_width: int
     original_height: int
+    # Screen position of the captured area's top left corner (a window capture).
+    left: int = 0
+    top: int = 0
+
+    def to_screen(self, fx: float, fy: float) -> tuple[int, int]:
+        """A point given as fractions of the picture, in screen pixels."""
+        return (self.left + round(fx * self.original_width),
+                self.top + round(fy * self.original_height))
 
 
 class AutomationError(Exception):
@@ -109,10 +117,16 @@ class ScreenReader(Protocol):
     def set_element_state(self, handle: int, name: str, action: ControlAction,
                           control_type: str | None) -> UIElement: ...
     def ocr_window(self, handle: int, char_budget: int) -> str: ...
+    def element_at(self, x: int, y: int) -> UIElement | None:
+        """The control at a screen point, as UI Automation sees it (None if nothing)."""
+        ...
 
 
 class ScreenCapture(Protocol):
     def capture(self, max_width: int, jpeg_quality: int) -> Screenshot: ...
+    def capture_window(self, handle: int, max_width: int, jpeg_quality: int) -> Screenshot:
+        """Only one window's area, for the vision model (smaller picture, more detail)."""
+        ...
 
 
 class FileDialogs(Protocol):

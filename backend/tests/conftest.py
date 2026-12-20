@@ -84,6 +84,26 @@ class ScriptedProvider:
         return ChatResult(content=content, model=model, prompt_tokens=100, output_tokens=20)
 
 
+class ScriptedVisionProvider(ScriptedProvider):
+    """Also serves a vision model. ``look`` answers each picture question: a function of
+    the prompt that returns the reply dict (point_2d on Qwen3-VL's 0-1000 scale)."""
+
+    def __init__(self, replies=None, *, look=None, **kw):
+        kw.setdefault("models", ("qwen3:4b", "qwen3-vl:4b"))
+        super().__init__(replies, **kw)
+        self.look = look or (lambda prompt: {"found": False, "label": "", "point_2d": [0, 0]})
+        self.vision_calls: list[dict] = []
+
+    async def vision_json(self, model, image_jpeg, prompt, schema, **kw):
+        # The rule of one large model at a time: nothing else may be loaded now.
+        self.vision_calls.append({"model": model, "prompt": prompt, "schema": schema,
+                                  "image_bytes": len(image_jpeg), "loaded": list(self.loaded),
+                                  **kw})
+        reply = self.look(prompt)
+        return ChatResult(content=json.dumps(reply), model=model, prompt_tokens=900,
+                          output_tokens=20)
+
+
 def plan(*steps: str, clarification: str = "") -> dict:
     return {"goal": "test", "steps": list(steps), "clarification": clarification}
 

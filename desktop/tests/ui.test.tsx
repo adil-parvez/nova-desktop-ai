@@ -97,4 +97,34 @@ describe('Settings', () => {
     await waitFor(() => expect(puts.at(-1)?.browser.search_url).toBe('https://www.bing.com/search?q={query}'))
     expect(screen.getByText(/never types passwords/)).toBeInTheDocument()
   })
+
+  it('turns the optional vision model on once it is downloaded', async () => {
+    const { Settings } = await import('../src/renderer/src/components/Settings')
+    const settings = {
+      model: { reasoning_model: 'qwen3:4b', num_ctx: 8192, vision_enabled: false, vision_model: 'qwen3-vl:4b' },
+      agent: { max_actions: 25, task_timeout_s: 600 }, theme: 'system', start_with_windows: false, allowed_apps: []
+    }
+    const vision = { model: 'qwen3-vl:4b', enabled: false, installed: false, available: true, note: 'Optional.', min_free_gb: 4 }
+    const puts: any[] = []
+    mockFetch((url, init) => {
+      if (url.endsWith('/api/settings') && init?.method === 'PUT') { const b = JSON.parse(init.body as string); puts.push(b); return b }
+      if (url.endsWith('/api/settings')) return settings
+      if (url.endsWith('/api/folders')) return { folders: [] }
+      if (url.endsWith('/api/models')) return { installed: [], selected: 'qwen3:4b', recommended: [], vision }
+      if (url.endsWith('/api/hardware')) return { cpu: 'Test CPU', notes: [] }
+      return {}
+    })
+    useNova.setState({ api: new NovaApi('http://127.0.0.1:1', 'tok'), model: ready as any, pull: null } as any)
+    const { unmount } = render(<Settings />)
+    const box = await screen.findByLabelText('Use the vision model')
+    expect(box).toBeDisabled()  // not downloaded yet
+    expect(screen.getByText(/Download it first/)).toBeInTheDocument()
+    unmount()
+    vision.installed = true
+    render(<Settings />)
+    const on = await screen.findByLabelText('Use the vision model')
+    expect(on).not.toBeChecked()
+    await userEvent.click(on)
+    await waitFor(() => expect(puts.at(-1)?.model.vision_enabled).toBe(true))
+  })
 })

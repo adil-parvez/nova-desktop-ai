@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Toolbar test</title>
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; margin: 0; }
+  header { display: flex; justify-content: space-between; align-items: center;
+           padding: 12px 24px; background: #1f2937; color: #fff; }
+  .tools { display: flex; gap: 16px; }
+  .tools button { width: 48px; height: 48px; border: 0; border-radius: 10px; background: #374151;
+                  cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .tools button:hover { background: #4b5563; }
+  main { padding: 24px; }
+  #status { font-size: 20px; margin-top: 24px; }
+</style></head><body>
+<!-- Icon-only buttons with no name, label or title: UI Automation and the page's parts list
+     cannot say which is which, so only how they look tells them apart (vision task 10). -->
+<header>
+  <span>Toolbar test</span>
+  <div class="tools">
+    <button id="b1" onclick="say('Notifications opened')"><svg width="28" height="28" viewBox="0 0 24 24" fill="#facc15"><path d="M12 22a2.5 2.5 0 0 0 2.5-2.5h-5A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg></button>
+    <button id="b2" onclick="say('Added to favourites')"><svg width="28" height="28" viewBox="0 0 24 24" fill="#f97316"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg></button>
+    <button id="b3" onclick="say('Item moved to the bin')"><svg width="28" height="28" viewBox="0 0 24 24" fill="#ef4444"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7z"/></svg></button>
+    <button id="b4" onclick="say('Settings panel opened')"><svg width="28" height="28" viewBox="0 0 24 24" fill="#e5e7eb"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></button>
+  </div>
+</header>
+<main>
+  <h1>Toolbar test</h1>
+  <p>The buttons at the top right show only icons: a bell, a star, a bin and a gear.</p>
+  <p id="status">Nothing clicked yet.</p>
+</main>
+<script>function say(t) { document.getElementById('status').textContent = t; }</script>
+</body></html>

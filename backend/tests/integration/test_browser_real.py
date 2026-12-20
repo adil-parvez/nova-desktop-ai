@@ -218,3 +218,31 @@ def test_submit_button_of_a_form(browser, site):
     snap = browser.snapshot(3000).text
     assert browser.submit_button(_ref(snap, 'textbox "Message"')) == ("Send message",
                                                                      _ref(snap, "Send message"))
+
+
+def test_vision_picture_point_and_click_on_icon_buttons(browser, site):
+    """Package 3: a picture of the page for the vision model, the part at a point of it
+    (an icon inside a button with no name), and a click on exactly that part."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    browser.open(site.url + "/icons.html")
+    snap = browser.snapshot(3000).text
+    assert "- button [ref=" in snap  # the icon buttons have no names in the parts list
+    shot = browser.screenshot(1024, 80)
+    assert shot.width == 1024 and shot.original_width > 1024
+    assert Image.open(BytesIO(shot.jpeg)).size == (shot.width, shot.height)
+    box = browser._current().locator("#b4").bounding_box()
+    # The vision model points at the picture; the point maps back to page pixels.
+    fx = (box["x"] + box["width"] / 2) / shot.original_width
+    fy = (box["y"] + box["height"] / 2) / shot.original_height
+    x, y = shot.to_screen(fx, fy)
+    el = browser.element_at(x, y)  # hits the icon's <path>, climbs to the <button>
+    assert el is not None and el.tag == "button" and not el.is_submit and not el.text.strip()
+    browser.click_found()
+    assert "Settings panel opened" in browser.read(2000).text
+    assert browser.element_at(5, 700) is not None  # empty page area: the page body
+    browser.open(site.url + "/icons.html")
+    with pytest.raises(AutomationError, match="find_by_look again"):
+        browser.click_found()  # the mark went with the old page

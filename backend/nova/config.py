@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 def default_data_dir() -> Path:
@@ -25,9 +25,18 @@ def default_data_dir() -> Path:
     return Path(base) / "nova"
 
 
+DEFAULT_VISION_MODEL = "qwen3-vl:4b"
+
+
 class ModelSettings(BaseModel):
     reasoning_model: str = "qwen3:4b"
-    vision_model: str | None = None  # Phase 2
+    # Optional vision model (Phase 2). Off by default; used only when UI Automation and OCR
+    # cannot answer, and only after the reasoning model is unloaded (one large model at a time).
+    vision_enabled: bool = False
+    vision_model: str = DEFAULT_VISION_MODEL
+    vision_min_free_gb: float = Field(4.0, ge=0.0, le=64.0)
+    vision_max_width: int = Field(1024, ge=320, le=2048)
+    vision_num_ctx: int = Field(4096, ge=2048, le=16384)
     ollama_url: str = "http://127.0.0.1:11434"
     num_ctx: int = Field(8192, ge=2048, le=32768)
     temperature_step: float = Field(0.2, ge=0.0, le=1.0)
@@ -39,6 +48,11 @@ class ModelSettings(BaseModel):
     # Caps rambling replies. 400 cut off at least 12 replies on a real PC (type_text with a
     # paragraph needs more); short replies are not slowed down by a higher cap.
     max_reply_tokens: int = Field(1000, ge=64, le=4096)
+
+    @field_validator("vision_model", mode="before")
+    @classmethod
+    def _vision_default(cls, v):
+        return v or DEFAULT_VISION_MODEL  # saved by NOVA 0.1 as null
 
 
 class AgentSettings(BaseModel):

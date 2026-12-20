@@ -54,14 +54,17 @@ def test_settings_update_validated(client_for):
     c, svc, _ = client_for()
     s = c.get("/api/settings", headers=H).json()
     s["model"]["num_ctx"] = 4096
+    s["model"]["vision_enabled"] = True  # the vision switch in Settings
     assert c.put("/api/settings", headers=H, json=s).json()["model"]["num_ctx"] == 4096
     assert svc.settings.model.num_ctx == 4096 and svc.models.settings.num_ctx == 4096
     s["model"]["num_ctx"] = 999_999
     assert c.put("/api/settings", headers=H, json=s).status_code == 422
     s["model"]["num_ctx"] = 4096
+    s["model"]["vision_enabled"] = True  # the vision switch in Settings
     s["browser"]["search_url"] = "https://www.bing.com/search?q={query}"  # the Web settings
     assert c.put("/api/settings", headers=H, json=s).status_code == 200
     assert svc.settings.browser.search_url == "https://www.bing.com/search?q={query}"
+    assert svc.settings.model.vision_enabled is True
 
 
 def test_folders(client_for, tmp_path):
@@ -81,6 +84,9 @@ def test_models_endpoints(client_for):
     c, _, _ = client_for()
     m = c.get("/api/models", headers=H).json()
     assert m["selected"] == "qwen3:4b" and m["recommended"][0]["name"] == "qwen3:4b"
+    # Vision is optional and off by default; the scripted provider has no vision model.
+    assert m["vision"]["model"] == "qwen3-vl:4b" and m["vision"]["enabled"] is False
+    assert m["vision"]["installed"] is False and m["vision"]["available"] is False
     assert c.post("/api/models/pull", headers=H, json={"name": "bad name!"}).status_code == 422
     assert c.post("/api/models/select", headers=H, json={"name": "qwen3:1.7b"}).json()["selected"] == \
         "qwen3:1.7b"

@@ -34,6 +34,7 @@
 | Typing or deleting after Ctrl+A in a window that has text needs approval ("Replace all the text"); a typing mismatch never leads to select-all-and-retype; adding text to existing text puts the old text back if the result is wrong | `TypeText`, `PressKeys`, `windows.py` |
 | In NOVA's browser window, keys, typing and coordinate clicks are refused, so web actions always go through the web tools' checks | `TypeText`, `PressKeys`, `ClickAt` |
 | File Explorer opens only when the user asks for it; file work goes through the checked file tools | `LaunchApp` |
+| Vision (optional, off by default): pictures of a window or page go only to the local Ollama server and are kept with the task's screenshots. `click_found` is checked on the real control at the point (UI Automation or the page), plus the words the user and the vision model used: names or looks like delete, bin, send, pay, buy, sign in, close need approval, as do windows NOVA did not open and points where NOVA can't identify a control; a form's send button, a download or a text field found by look is refused and must go through `click_web` / `fill_web_field` and their checks; a click is refused if another window came to the front since the look | `tools/vision.py`, `ai/vision.py` |
 | Audit log of every proposed action, approval, result and setting change | `audit_log` table, `/api/audit` |
 
 ## Not yet covered

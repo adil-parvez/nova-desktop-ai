@@ -95,6 +95,19 @@ class ReasoningProvider(Protocol):
 
 @runtime_checkable
 class VisionProvider(Protocol):
-    """Phase 2. Kept separate so reasoning models never receive images."""
+    """Kept separate so reasoning models never receive images."""
 
-    async def describe(self, model: str, image_jpeg: bytes, question: str) -> str: ...
+    async def vision_json(
+        self,
+        model: str,
+        image_jpeg: bytes,
+        prompt: str,
+        schema: dict[str, Any],
+        *,
+        num_ctx: int,
+        keep_alive: str | None = None,
+        num_thread: int | None = None,
+        num_predict: int | None = None,
+    ) -> ChatResult:
+        """Ask a vision model about one image and force the reply to match ``schema``."""
+        ...

@@ -204,6 +204,10 @@ _LISTED_CONTROLS = ("Button", "Edit", "MenuItem", "TabItem", "Hyperlink", "Check
                     "Slider")
 
 
+_CLICKABLE = {"Button", "Hyperlink", "MenuItem", "TabItem", "ListItem", "CheckBox",
+              "RadioButton", "SplitButton", "ComboBox", "TreeItem", "Edit"}
+
+
 def _element_model(el) -> UIElement:
     """A control with the states its UI Automation patterns report (each one optional)."""
     ei = el.element_info
@@ -642,6 +646,30 @@ class WindowsComputer:
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         return _ocr_image(img)[:char_budget]
 
+    def element_at(self, x: int, y: int) -> UIElement | None:
+        """The control at a screen point. The point often hits a picture or label inside a
+        button, so climb a little to the clickable control around it."""
+        try:
+            el = self._desktop.from_point(x, y)
+        except Exception:  # noqa: BLE001
+            return None
+        hit = el
+        for _ in range(3):
+            if (el.element_info.control_type or "") in _CLICKABLE:
+                hit = el
+                break
+            try:
+                parent = el.parent()
+            except Exception:  # noqa: BLE001
+                break
+            if parent is None or (parent.element_info.control_type or "") == "Window":
+                break
+            el = parent
+        try:
+            return _element_model(hit)
+        except Exception:  # noqa: BLE001
+            return None
+
     def _find_control(self, handle: int, name: str, control_type: str | None):
         w = self._wrapper(handle)
         needles = control_synonyms(name)
@@ -697,6 +725,30 @@ class WindowsComputer:
         img.save(buf, "JPEG", quality=jpeg_quality)
         return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
                           original_width=ow, original_height=oh)
+
+    def capture_window(self, handle: int, max_width: int, jpeg_quality: int) -> Screenshot:
+        import mss
+        from PIL import Image
+
+        r = self._wrapper(handle).rectangle()
+        with mss.mss() as sct:
+            screen = sct.monitors[0]  # all monitors together
+            left = max(r.left, screen["left"])
+            top = max(r.top, screen["top"])
+            right = min(r.right, screen["left"] + screen["width"])
+            bottom = min(r.bottom, screen["top"] + screen["height"])
+            if right - left < 8 or bottom - top < 8:
+                raise AutomationError("The window is not on the screen.")
+            raw = sct.grab({"left": left, "top": top, "width": right - left,
+                            "height": bottom - top})
+            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        ow, oh = img.size
+        if ow > max_width:
+            img = img.resize((max_width, int(oh * max_width / ow)))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=jpeg_quality)
+        return Screenshot(jpeg=buf.getvalue(), width=img.width, height=img.height,
+                          original_width=ow, original_height=oh, left=left, top=top)
 
     # ---- FileDialogs ----
     def _find_dialog(self, timeout_s: float):

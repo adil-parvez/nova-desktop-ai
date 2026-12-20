@@ -18,7 +18,7 @@ from pathlib import Path
 
 from nova.computer.fake import fake_backend
 from nova.services.container import build_services
-from tests.eval.scenarios import SCENARIOS, Scenario, prepare
+from tests.eval.scenarios import SCENARIOS, FakeVision, Scenario, prepare
 
 TERMINAL = ("completed", "failed", "needs_user", "cancelled", "timeout", "error")
 
@@ -48,6 +48,12 @@ async def run_one(scenario: Scenario, model: str | None, base: Path) -> dict:
     if model:
         svc.settings.model.reasoning_model = model
     svc.db.add_folder(str(root.resolve()))
+    if scenario.vision:
+        # The screen is simulated, so the vision model's answers are too; this checks that
+        # the reasoning model uses the vision tools well (tests/eval/vision_check.py checks
+        # the real vision model on real pictures).
+        svc.settings.model.vision_enabled = True
+        svc.engine.vision = FakeVision(scenario.vision)
     t0 = time.monotonic()
     rt = svc.engine.start(scenario.instruction.format(root=root, files=root / "files"))
 

@@ -7,6 +7,7 @@ are fully under our control. Endpoints used: /api/version, /api/tags, /api/ps,
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -111,6 +112,31 @@ class OllamaProvider:
         if r.status_code not in (200, 404):
             r.raise_for_status()
 
+    async def vision_json(self, model: str, image_jpeg: bytes, prompt: str, schema: dict[str, Any],
+                          *, num_ctx: int, keep_alive: str | None = None,
+                          num_thread: int | None = None,
+                          num_predict: int | None = None) -> ChatResult:
+        """One image and one question to a vision model. The image goes only to the local
+        Ollama server, base64 encoded in the request body, as its API expects."""
+        options: dict[str, Any] = {"temperature": 0.0, "num_ctx": num_ctx}
+        if num_predict:
+            options["num_predict"] = num_predict
+        if num_thread:
+            options["num_thread"] = num_thread
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt,
+                          "images": [base64.b64encode(image_jpeg).decode("ascii")]}],
+            "stream": False,
+            "format": schema,
+            "think": False,
+            "options": options,
+        }
+        if keep_alive is not None:
+            payload["keep_alive"] = keep_alive
+        # Loading the vision model and reading a picture on a CPU can take minutes.
+        return await self._post_chat(model, payload, timeout=max(self.timeout_s, 300.0))
+
     async def chat_json(self, model: str, messages: list[ChatMessage], schema: dict[str, Any], *,
                         temperature: float, num_ctx: int, think: bool = False,
                         keep_alive: str | None = None, num_thread: int | None = None,
@@ -130,7 +156,11 @@ class OllamaProvider:
         }
         if keep_alive is not None:
             payload["keep_alive"] = keep_alive
-        r = await self._request("POST", "/api/chat", json=payload)
+        return await self._post_chat(model, payload)
+
+    async def _post_chat(self, model: str, payload: dict[str, Any],
+                         timeout: float | None = None) -> ChatResult:
+        r = await self._request("POST", "/api/chat", json=payload, timeout=timeout)
         if r.status_code == 404:
             raise ModelMissing(model)
         if r.status_code >= 400:

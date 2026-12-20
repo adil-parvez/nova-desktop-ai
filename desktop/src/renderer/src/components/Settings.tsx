@@ -6,6 +6,7 @@ interface ModelsResp {
   installed: { name: string; size_bytes: number | null; parameter_size?: string; quantization?: string }[]
   selected: string
   recommended: { name: string; note: string }[]
+  vision?: { model: string; enabled: boolean; installed: boolean; available: boolean; note: string; min_free_gb: number }
 }
 
 const gb = (b: number | null) => (b ? `${(b / 1e9).toFixed(1)} GB` : '')
@@ -106,6 +107,31 @@ export function Settings() {
             </li>
           ))}
         </ul>
+        {models?.vision?.available && (
+          <div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-white/10">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="font-medium">Vision model (optional): {models.vision.model}</p>
+                <p className="text-xs text-zinc-500">{models.vision.note}</p>
+              </div>
+              {models.vision.installed ? (
+                <button className="btn-ghost" aria-label={`Remove ${models.vision.model}`} onClick={() => removeModel(models.vision!.model)}><Trash2 size={16} /></button>
+              ) : (
+                <button className="btn-primary" disabled={!!pull || !!modelsError} onClick={() => pullModel(models.vision!.model)}><Download size={16} />Download</button>
+              )}
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" aria-label="Use the vision model" checked={!!settings.model.vision_enabled}
+                disabled={!models.vision.installed && !settings.model.vision_enabled}
+                onChange={(e) => save({ ...settings, model: { ...settings.model, vision_enabled: e.target.checked } })} />
+              Use it when NOVA cannot find a button by its name (off by default)
+            </label>
+            <p className="text-xs text-zinc-500">
+              {models.vision.installed ? '' : 'Download it first. '}
+              NOVA unloads the main model before each vision step and needs about {models.vision.min_free_gb} GB of free memory. Pictures of the screen stay on this PC.
+            </p>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-4">
           <label className="text-sm">Context length (tokens)
             <select className="input mt-1" value={settings.model.num_ctx}

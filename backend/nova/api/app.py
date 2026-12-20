@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from nova import __version__
 from nova.ai.base import AIError, ProviderUnavailable
+from nova.ai.manager import _same_model
 from nova.config import AppSettings
 from nova.security.paths import PathRejected, resolve
 from nova.services import hardware
@@ -166,7 +167,16 @@ def create_app(services: Services, token: str) -> FastAPI:
             installed = [m.model_dump() for m in await s.provider.list_models()]
         except ProviderUnavailable as e:
             raise HTTPException(503, str(e)) from e
+        ms = s.settings.model
+        names = [m["name"] for m in installed]
+        vision = {"model": ms.vision_model, "enabled": ms.vision_enabled,
+                  "installed": any(_same_model(ms.vision_model, n) for n in names),
+                  "available": s.vision is not None,
+                  "note": "Optional. Finds buttons that are only icons. About 3.3 GB; each "
+                          "vision step takes a minute or more on a CPU. Needs Ollama 0.12.7+.",
+                  "min_free_gb": ms.vision_min_free_gb}
         return {"installed": installed, "selected": s.settings.model.reasoning_model,
+                "vision": vision,
                 "recommended": [
                     {"name": "qwen3:4b", "note": "Default. Best balance for 16 GB RAM, no GPU."},
                     {"name": "qwen3:1.7b", "note": "Faster, less capable. For 8 GB RAM."},
@@ -192,7 +202,8 @@ def create_app(services: Services, token: str) -> FastAPI:
 
     @app.delete("/api/models/{name:path}", dependencies=[api])
     async def delete_model(name: str):
-        if name == s.settings.model.reasoning_model and s.engine.current and \
+        if name in (s.settings.model.reasoning_model, s.settings.model.vision_model) and \
+                s.engine.current and \
                 s.engine.current.status not in ("completed", "failed", "cancelled", "error",
                                                 "timeout", "needs_user"):
             raise HTTPException(409, "Stop the running task before removing its model.")

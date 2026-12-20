@@ -1,6 +1,6 @@
 """Tool groups per task and plan step tracking (Phase 2 round 1 re-test findings)."""
 
-from nova.agent.focus import PlanTracker, task_kinds, tools_for
+from nova.agent.focus import PlanTracker, repair_plan, task_kinds, tools_for
 from nova.computer.apps import app_name, window_matches
 from nova.tools.builtin import default_registry
 
@@ -117,3 +117,19 @@ def test_a_single_fill_step_stays_until_something_else_succeeds():
     t = PlanTracker(["Name", "Email", "Send"], ["fill_web_field", "fill_web_field", "click_web"])
     t.record_success("fill_web_field")
     assert t.now() == ("Email", "fill_web_field")
+
+
+def test_vision_tools_only_when_vision_is_on():
+
+    names = default_registry().names()
+    assert "find_by_look" not in tools_for({"desktop"}, names)
+    assert {"find_by_look", "click_found", "look_at_screen"} <= set(
+        tools_for({"web"}, names, vision=True))
+    assert "find_by_look" not in tools_for({"files"}, names, vision=True)
+
+
+def test_plan_clicks_what_was_found():
+    steps, tools = repair_plan(["Open the page", "Find the gear", "Click it at its position"],
+                               ["open_web_page", "find_by_look", "click_at"], launches={},
+                               asked_to_save=False, instruction="Open the page and click the gear icon")
+    assert tools == ["open_web_page", "find_by_look", "click_found", "finish"]
