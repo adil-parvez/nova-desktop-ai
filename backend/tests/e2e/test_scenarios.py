@@ -12,7 +12,7 @@ from tests.eval.scenarios import SCENARIOS, prepare
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=[s.name for s in SCENARIOS])
 async def test_scenario_with_ideal_model(scenario, tmp_path):
-    root = tmp_path / "files"
+    root = tmp_path / "nova-test"
     root.mkdir()
     computer, fc = fake_backend()
     browser = prepare(scenario, root, fc)

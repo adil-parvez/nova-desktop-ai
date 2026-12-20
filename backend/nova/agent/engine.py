@@ -391,7 +391,10 @@ class AgentEngine:
                 narrowed = set(tracker.upcoming_tools()) | _tools_named_in(stuck_reason, focus)
                 if "desktop" in kinds and not tracker.finished:
                     narrowed.add("launch_app")
-                narrowed.discard(stuck_tool)
+                if "Did you mean" not in stuck_reason:
+                    # Keep the tool when the message offers a corrected call (a path hint);
+                    # the same arguments are still refused as a repeat.
+                    narrowed.discard(stuck_tool)
                 menu = [t for t in focus if t in narrowed or t == "finish"]
                 note = (note + " " if note else "") + (
                     "Your last action did not help. " + tracker.next_step_text())

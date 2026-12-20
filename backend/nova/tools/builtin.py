@@ -598,7 +598,8 @@ class ReadWindow(Tool):
             return ToolResult(ok=False, message="No window is in front.")
         budget = ctx.settings.agent.observation_char_budget
         text = "" if a.ocr else await ctx.auto(ctx.computer.reader.window_text, fg.handle, budget)
-        if len(text.strip()) >= _OCR_BELOW_CHARS and not await _mostly_controls(ctx, fg, text):
+        controls_only = bool(text.strip()) and await _mostly_controls(ctx, fg, text)
+        if len(text.strip()) >= _OCR_BELOW_CHARS and not controls_only:
             return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text}",
                               data={"text": text})
         # Little or no accessible text (images, custom-drawn apps): read the pixels instead.
@@ -613,7 +614,8 @@ class ReadWindow(Tool):
                               "\nOCR found no text either.")
         return ToolResult(ok=True, message=(
             f"Text in '{fg.title}' read with OCR (may contain recognition errors):\n{seen}"
-            + (f"\nAccessible text: {text}" if text.strip() else "")), data={"text": seen})
+            + (f"\nAccessible text: {text}" if text.strip() and not controls_only else "")),
+            data={"text": seen})
 
 
 class TakeScreenshot(Tool):

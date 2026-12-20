@@ -31,6 +31,7 @@
 - `read_web_page` marks page structure: one line per heading ("# "), paragraph, list item ("- "), standalone link ("[link] ") or button ("[button] "), with inline links kept in their sentence (the model had copied a page's heading and link text along with the paragraph).
 - Tests no longer put files in the real Recycle Bin on Windows (12 test files had ended up there).
 - After the run in NOVA's own window (3 of 6 passed): a page part that is not a control but holds exactly one (like the line around the Topic list) now means that control; a wrong file path gets "Did you mean ...?" and the nearest folder's contents (the model had dropped "files" from a path); `read_window` uses OCR for pictures and image apps, and when a window's readable text is only its buttons (Photos' button names had been taken for the picture's text). The practice scenarios now include these three situations.
+- After the next model check (10 of 12): a block that offers a corrected path ("Did you mean ...?") keeps that tool available; a new folder made above the folder the user named is refused with the right path; refused paths (such as a garbled one with a colon) also get a hint; OCR answers for pictures no longer include the app's button names. The practice folder is no longer called "files", which had made "files\files" paths.
 
 ## 0.1.0 (2026-12-19): Phase 1 MVP, accepted
 

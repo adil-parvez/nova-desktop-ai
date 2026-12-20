@@ -72,6 +72,41 @@ def where_is(ctx: ToolContext, missing: Path) -> str:
     return hint
 
 
+def _rejected(ctx: ToolContext, raws: list[str], e: PathRejected) -> str:
+    """The reason a path was refused, plus where the item probably is."""
+    for raw in raws:
+        try:
+            ctx.folders.check(raw)
+        except PathRejected:
+            name = re.split(r"[\\/:]", raw.strip())[-1]
+            if name:
+                return str(e) + where_is(ctx, Path(name))
+    return str(e)
+
+
+_PATH_START = re.compile(r"(?<![\w])([A-Za-z]:\\|/)")
+
+
+def named_folders(instruction: str) -> list[Path]:
+    """Existing folders written out in the instruction ("In D:\\Nova AI\\files create ...").
+
+    Paths may contain spaces, so each candidate is shortened word by word until it names
+    an existing folder."""
+    found: list[Path] = []
+    text = instruction or ""
+    for m in _PATH_START.finditer(text):
+        words = text[m.start():].split(" ")
+        for n in range(min(len(words), 12), 0, -1):
+            cand = " ".join(words[:n]).rstrip(".,;:!?)\"'")
+            try:
+                if cand and os.path.isdir(cand):
+                    found.append(Path(os.path.realpath(cand)))
+                    break
+            except (OSError, ValueError):
+                continue
+    return found
+
+
 def _check_all(ctx: ToolContext, raws: list[str]) -> list[Path]:
     return [ctx.folders.check(r) for r in raws]
 
@@ -130,6 +165,11 @@ class CreateFolder(Tool):
             return _deny(self.describe(a), f"'{p.name}' is not a valid folder name.")
         if p.exists() and not p.is_dir():
             return _deny(self.describe(a), f"A file named {p.name} is already there.")
+        for named in named_folders(ctx.instruction):
+            # Seen with the real model: asked for Docs "in ...\\files", it made it one level up.
+            if p.parent != named and is_inside(named, p.parent) and not is_inside(p, named):
+                return _deny(self.describe(a), f"The user named the folder {named}. Did you "
+                                               f"mean {named / p.name}?")
         return Assessment(risk=Risk.SAFE, description=f"Create the folder {p}")
 
     async def run(self, a, ctx):
@@ -160,7 +200,7 @@ class _Transfer(Tool):
             srcs = _check_all(ctx, a.sources)
             dest = ctx.folders.check(a.destination_folder)
         except PathRejected as e:
-            return _deny(desc, str(e))
+            return _deny(desc, _rejected(ctx, [*a.sources, a.destination_folder], e))
         missing = [s for s in srcs if not s.exists()]
         if missing:
             return _deny(desc, f"Not found: {missing[0]}." + where_is(ctx, missing[0]))
@@ -236,7 +276,7 @@ class RenameFile(Tool):
         try:
             p = ctx.folders.check(a.path)
         except PathRejected as e:
-            return _deny(desc, str(e))
+            return _deny(desc, _rejected(ctx, [a.path], e))
         if not p.exists():
             return _deny(desc, f"{p} was not found." + where_is(ctx, p))
         if _is_root(ctx, p):
@@ -278,7 +318,7 @@ class DeleteFiles(Tool):
         try:
             paths = _check_all(ctx, a.paths)
         except PathRejected as e:
-            return _deny(desc, str(e))
+            return _deny(desc, _rejected(ctx, a.paths, e))
         missing = [p for p in paths if not p.exists()]
         if missing:
             return _deny(desc, f"Not found: {missing[0]}." + where_is(ctx, missing[0]))

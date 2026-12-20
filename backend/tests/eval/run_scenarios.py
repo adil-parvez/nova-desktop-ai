@@ -39,7 +39,7 @@ def _use_fake_trash(folder: Path) -> None:
 
 
 async def run_one(scenario: Scenario, model: str | None, base: Path) -> dict:
-    root = base / "files"
+    root = base / "nova-test"
     root.mkdir(parents=True)
     _use_fake_trash(base / "trash")
     computer, fc = fake_backend()

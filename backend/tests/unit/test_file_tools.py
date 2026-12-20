@@ -134,3 +134,21 @@ async def test_delete_always_asks_and_uses_the_recycle_bin(ctx, approved, tmp_pa
                    + list(Path(approved.anchor).glob(f".Trash-*/files/{name}")))
         assert trashed, "the file should be in the trash, not gone"
     assert (await risk(ctx, "delete_files", paths=p)).risk == Risk.DENY  # already gone
+
+
+async def test_new_folder_goes_in_the_folder_the_user_named(ctx, approved):
+    """Seen with the real model: asked for Docs in ...\\files, it made it one level up."""
+    named = approved / "my files"
+    named.mkdir()
+    ctx.instruction = f"In {named} create a folder called Docs and move a.txt into it."
+    r = await risk(ctx, "create_folder", path=str(approved / "Docs"))
+    assert r.risk == Risk.DENY and f"Did you mean {named / 'Docs'}?" in r.deny_reason
+    assert (await risk(ctx, "create_folder", path=str(named / "Docs"))).risk == Risk.SAFE
+
+
+async def test_garbled_path_gets_a_hint(ctx, approved):
+    (approved / "sub").mkdir()
+    (approved / "sub" / "a.txt").write_text("A")
+    r = await risk(ctx, "move_files", sources=[str(approved) + ":sub\\a.txt"],
+                   destination_folder=str(approved))
+    assert r.risk == Risk.DENY and f"Did you mean {approved / 'sub' / 'a.txt'}?" in r.deny_reason
