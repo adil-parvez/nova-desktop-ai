@@ -169,7 +169,8 @@ def test_vision_window_picture_and_control_at_a_point(wc):
     time.sleep(1.5)
     shot = wc.capture_window(w.handle, 1024, 80)
     assert shot.jpeg[:2] == b"\xff\xd8" and shot.width <= 1024
-    seven = next(e for e in wc.list_elements(w.handle, 150) if e.name == "Seven")
+    # "Seven" in the Windows 11 Calculator, "7" in the classic one (CI runner).
+    seven = next(e for e in wc.list_elements(w.handle, 150) if e.name in ("Seven", "7"))
     cx, cy = seven.rect.center
     # The point given as a fraction of the picture maps back to the same screen point.
     fx = (cx - shot.left) / shot.original_width
@@ -177,7 +178,7 @@ def test_vision_window_picture_and_control_at_a_point(wc):
     assert shot.to_screen(fx, fy) == (cx, cy)
     el = wc.element_at(cx, cy)
     print("At Seven's centre:", el.describe() if el else None)
-    assert el is not None and el.name == "Seven" and el.control_type == "Button"
+    assert el is not None and el.name == seven.name and el.control_type == "Button"
 
 
 def test_screenshot(wc):
