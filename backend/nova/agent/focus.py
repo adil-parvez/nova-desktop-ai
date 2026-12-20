@@ -126,3 +126,49 @@ class PlanTracker:
                     "put the answer or result in the summary.")
         step, tool = now
         return f"Do step {self.current + 1} now: {step}" + (f" (use {tool})." if tool else ".")
+
+
+_TYPING_TOOLS = {"type_text", "press_keys", "save_file", "click_control", "set_control"}
+
+
+def repair_plan(steps: list[str], tools: list[str], *, launches: dict[str, str],
+                asked_to_save: bool) -> tuple[list[str], list[str]]:
+    """Fix plan mistakes the real model made, before it acts on them.
+
+    launches maps app keys the user asked to open to display names ({"notepad": "Notepad"}).
+    Seen with qwen3:4b: two "list the folder" steps in a row (the second is blocked as a
+    repeat, so the plan never moved on); a save step nobody asked for; typing into Notepad
+    before opening it, or never opening it at all.
+    """
+    pairs = list(zip(steps, tools, strict=True))
+    # 1. The same read-only tool twice in a row is one step.
+    out: list[tuple[str, str]] = []
+    for step, tool in pairs:
+        if out and tool and tool == out[-1][1] and tool in INFO_TOOLS | {"list_page_parts",
+                                                                          "list_windows"}:
+            continue
+        out.append((step, tool))
+    # 2. No save step unless the user asked for a file.
+    if not asked_to_save:
+        out = [(s, t) for s, t in out if t != "save_file"]
+    # 3. Apps the user asked to open are opened before anything is typed into them.
+    if launches:
+        first_launch = next((i for i, (_, t) in enumerate(out) if t == "launch_app"), None)
+        first_typing = next((i for i, (_, t) in enumerate(out) if t in _TYPING_TOOLS), None)
+        if first_launch is not None and first_typing is not None and first_typing < first_launch:
+            # Typing before the app is open: drop that early typing if it happens again
+            # later, otherwise open the app first.
+            later = any(t in _TYPING_TOOLS for _, t in out[first_launch + 1:])
+            if later:
+                out = [p for i, p in enumerate(out)
+                       if not (i < first_launch and p[1] in _TYPING_TOOLS)]
+            else:
+                out.insert(first_typing, out.pop(first_launch))
+        elif first_launch is None:
+            at = first_typing if first_typing is not None else next(
+                (i for i, (_, t) in enumerate(out) if t == "finish"), len(out))
+            for key in sorted(launches):
+                out.insert(at, (f"Open {launches[key]}", "launch_app"))
+    if not out or out[-1][1] != "finish":
+        out.append(("Tell the user the result", "finish"))
+    return [s for s, _ in out], [t for _, t in out]

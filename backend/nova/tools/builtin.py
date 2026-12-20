@@ -49,6 +49,16 @@ _USE_WEB_TOOLS = ("This is a web page in NOVA's browser. Use the web tools (list
                   "the other window. Do not use the clipboard.")
 
 
+def _browser_block_reason(ctx: ToolContext) -> str:
+    """Why keys or typing are refused in NOVA's browser, and what to do instead."""
+    todo = sorted(required_launches(ctx.instruction, ctx.settings.allowed_apps) - ctx.launched_apps)
+    if todo:
+        # Seen with the real model: it kept typing into the browser instead of opening Notepad.
+        return (f"NOVA's browser is in front. First open {APPS[todo[0]].display}: call "
+                f"launch_app with app '{todo[0]}'. Then use type_text there.")
+    return _USE_WEB_TOOLS
+
+
 def _in_nova_browser(ctx: ToolContext, fg) -> bool:
     """Keys and typing in NOVA's browser window skip the web tools' safety checks."""
     return ctx.web_page_opened and fg is not None and _is_browser(fg.title)
@@ -244,7 +254,7 @@ class TypeText(Tool):
                          "A file dialog is open. Use save_file to choose where to save.")
         fg = await ctx.auto(ctx.computer.apps.foreground)
         if _in_nova_browser(ctx, fg):
-            return _deny(self.describe(a), _USE_WEB_TOOLS)
+            return _deny(self.describe(a), _browser_block_reason(ctx))
         if fg is not None and _is_browser(fg.title) and _looks_like_url(a.text):
             return _deny(self.describe(a), "Do not type web addresses into a browser window. "
                                            "Use open_web_page.")
@@ -383,7 +393,7 @@ class PressKeys(Tool):
         if await _dialog_in_front(ctx) and combo not in ("esc", "escape"):
             return _deny(self.describe(a), "A file dialog is open. Use save_file, or press esc.")
         if _in_nova_browser(ctx, await ctx.auto(ctx.computer.apps.foreground)):
-            return _deny(self.describe(a), _USE_WEB_TOOLS)
+            return _deny(self.describe(a), _browser_block_reason(ctx))
         if combo in ("backspace", "delete", "ctrl+x"):
             fg = await ctx.auto(ctx.computer.apps.foreground)
             if fg is not None and await _would_replace_all(ctx, fg.handle):
@@ -521,7 +531,7 @@ class ClickAt(Tool):
 
     async def assess(self, a, ctx):
         if _in_nova_browser(ctx, await ctx.auto(ctx.computer.apps.foreground)):
-            return _deny(self.describe(a), _USE_WEB_TOOLS)
+            return _deny(self.describe(a), _browser_block_reason(ctx))
         # Coordinate clicks cannot be checked semantically, so the user confirms them.
         return Assessment(risk=Risk.CONFIRM, description=self.describe(a))
 
@@ -567,7 +577,8 @@ class ReadWindow(Tool):
         budget = ctx.settings.agent.observation_char_budget
         text = "" if a.ocr else await ctx.auto(ctx.computer.reader.window_text, fg.handle, budget)
         if len(text.strip()) >= _OCR_BELOW_CHARS:
-            return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text}")
+            return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text}",
+                              data={"text": text})
         # Little or no accessible text (images, custom-drawn apps): read the pixels instead.
         try:
             seen = await ctx.auto(ctx.computer.reader.ocr_window, fg.handle, budget,
@@ -580,7 +591,7 @@ class ReadWindow(Tool):
                               "\nOCR found no text either.")
         return ToolResult(ok=True, message=(
             f"Text in '{fg.title}' read with OCR (may contain recognition errors):\n{seen}"
-            + (f"\nAccessible text: {text}" if text.strip() else "")))
+            + (f"\nAccessible text: {text}" if text.strip() else "")), data={"text": seen})
 
 
 class TakeScreenshot(Tool):
@@ -708,7 +719,7 @@ class ReadWebPage(Tool):
         page = await ctx.web(ctx.browser.read, ctx.settings.agent.observation_char_budget)
         notice = (await ctx.web(ctx.browser.signals)).notice()
         return ToolResult(ok=True, message=f"Page '{page.title}' ({page.url}):\n{page.text}"
-                          + (f"\n{notice}" if notice else ""))
+                          + (f"\n{notice}" if notice else ""), data={"text": page.text})
 
 
 # ---------------------------------------------------------------- control

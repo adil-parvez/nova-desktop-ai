@@ -49,6 +49,7 @@ async def run_one(scenario: Scenario, model: str | None, base: Path) -> dict:
     task = svc.db.get_task(rt.id)
     problem = scenario.check(task, fc, browser, root)
     stats = svc.engine.stats
+    svc.db.engine.dispose()  # release nova.db so Windows can delete the temporary folder
     return {
         "scenario": scenario.name, "passed": problem == "", "problem": problem,
         "status": task.status, "seconds": round(time.monotonic() - t0, 1),
@@ -73,7 +74,8 @@ async def main() -> int:
     results = []
     for round_no in range(1, a.repeat + 1):
         for s in chosen:
-            with tempfile.TemporaryDirectory(prefix="nova-eval-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="nova-eval-",
+                                             ignore_cleanup_errors=True) as tmp:
                 try:
                     r = await run_one(s, a.model, Path(tmp))
                 except Exception as e:  # noqa: BLE001 - report and go on

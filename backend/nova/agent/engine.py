@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nova.agent.focus import INFO_TOOLS, PlanTracker, task_kinds, tools_for
+from nova.agent.focus import INFO_TOOLS, PlanTracker, repair_plan, task_kinds, tools_for
 from nova.agent.prompts import (
     ACTOR_SYSTEM,
     PLANNER_SYSTEM,
@@ -49,6 +50,30 @@ class RunningTask:
 
 # Read-only tools: running one again right away gives the same result.
 _READ_ONLY = INFO_TOOLS | {"list_page_parts", "list_controls", "list_windows", "list_tabs"}
+
+
+_EXACT_TEXT = re.compile(r"\b(exactly|word for word|verbatim|what (it|the [\w ]{1,20}) says|"
+                         r"all (of )?the text|read (out )?(all )?(of )?the text)\b", re.I)
+
+
+def _with_exact_text(instruction: str, summary: str, text: str) -> str:
+    """When the user asked for text exactly, make sure the answer has all of it.
+
+    Seen with the real model: OCR read both lines of a picture, and the answer gave one.
+    NOVA adds the text it actually read rather than trusting the model to copy it."""
+    if not text.strip() or not _EXACT_TEXT.search(instruction or ""):
+        return summary
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    have = (summary or "").lower()
+    if all(ln.lower() in have for ln in lines):
+        return summary
+    shown = text.strip() if len(text) <= 1500 else text.strip()[:1500] + " ..."
+    return f"{summary}\n\nThe text, exactly as NOVA read it:\n{shown}"
+
+
+def _tools_named_in(text: str, tools: list[str]) -> set[str]:
+    """Tools a block or error message tells the model to use instead."""
+    return {t for t in tools if t != "finish" and re.search(rf"\b{t}\b", text or "")}
 
 
 def _window_label(w) -> str:
@@ -329,6 +354,14 @@ class AgentEngine:
         kinds = task_kinds(rt.instruction)
         focus = tools_for(kinds, self.registry.names())
         plan = await self._plan(rt, focus)
+        if plan["steps"]:
+            from nova.tools.builtin import APPS, _asked_to_save, required_launches
+
+            plan["steps"], plan["tools"] = repair_plan(
+                plan["steps"], plan["tools"],
+                launches={k: APPS[k].display for k in
+                          required_launches(rt.instruction, self.settings.allowed_apps)},
+                asked_to_save=_asked_to_save(rt.instruction))
         self.db.update_task(rt.id, plan=plan)
         await self.bus.publish("task.plan", {"task_id": rt.id, **plan})
         if not plan["steps"] and plan["clarification"]:
@@ -344,25 +377,28 @@ class AgentEngine:
         tracker = PlanTracker(plan["steps"], plan.get("tools", []))
         info: list[str] = []      # latest useful results, kept in full for the answer
         stuck = False             # last action was blocked, denied or a pointless repeat
+        stuck_tool, stuck_reason = "", ""
+        last_read_text = ""       # text the last read tool returned, for exact answers
         for index in range(1, ag.max_actions + 1):
             if rt.cancel.is_set():
                 raise Cancelled()
             observation = await self._observe(ctx, kinds)
             menu = focus
             if stuck:
-                # Help a stuck model: only the planned step's tool (or the next one), or finish.
-                narrowed = [t for t in tracker.upcoming_tools() if t in focus and t != "finish"]
-                if "desktop" in kinds and "launch_app" not in narrowed and not tracker.finished:
-                    narrowed.append("launch_app")
+                # Help a stuck model: the planned step's tool (or the next one), tools the
+                # last message pointed to, or finish; never the tool that just got nowhere
+                # (the real model repeated a blocked action until the task stopped).
+                narrowed = set(tracker.upcoming_tools()) | _tools_named_in(stuck_reason, focus)
+                if "desktop" in kinds and not tracker.finished:
+                    narrowed.add("launch_app")
+                narrowed.discard(stuck_tool)
                 menu = [t for t in focus if t in narrowed or t == "finish"]
-                if tracker.finished:
-                    menu = ["finish"]
                 note = (note + " " if note else "") + (
                     "Your last action did not help. " + tracker.next_step_text())
             tool, args, thought, expect = await self._next_action(rt, tracker, history,
                                                                   observation, note, menu, info)
             note = None
-            stuck = False
+            stuck, stuck_tool, stuck_reason = False, "", ""
             if isinstance(tool, Finish):
                 missing = self._missing_requirements(rt, ctx, successful_actions)
                 if args.status == "done" and missing:
@@ -376,7 +412,10 @@ class AgentEngine:
                     note = missing
                     continue
                 status = {"done": "completed", "failed": "failed", "need_user": "needs_user"}[args.status]
-                return status, args.summary
+                summary = args.summary
+                if args.status == "done":
+                    summary = _with_exact_text(rt.instruction, summary, last_read_text)
+                return status, summary
 
             signature = (tool.name, args.model_dump_json())
             repeats = repeats + 1 if signature == last_signature else 0
@@ -416,7 +455,10 @@ class AgentEngine:
                 history.append(f"#{index} {tool.name} {args.model_dump_json()} -> BLOCKED: "
                                f"{assessment.deny_reason}")
                 failures += 1
-                stuck = True
+                stuck, stuck_tool, stuck_reason = True, tool.name, assessment.deny_reason or ""
+                if repeat_block and tool.name in _READ_ONLY:
+                    # The result is already there, so this planned step is done.
+                    tracker.record_success(tool.name)
                 if failures >= ag.max_consecutive_failures:
                     raise TaskStop("failed", f"Stopped after {failures} failed or blocked actions. "
                                              f"Last: {msg}")
@@ -481,8 +523,10 @@ class AgentEngine:
                     tracker.record_success(tool.name)
                 if tool.name in INFO_TOOLS:
                     info = (info + [f"From {tool.name}:\n{result.message}"])[-2:]
+                if isinstance(result.data.get("text"), str):
+                    last_read_text = result.data["text"]
             else:
-                stuck = True
+                stuck, stuck_tool, stuck_reason = True, tool.name, result.message
             if failures >= ag.max_consecutive_failures:
                 raise TaskStop("failed", f"Stopped after {failures} failed actions in a row. "
                                          f"Last error: {result.message}")

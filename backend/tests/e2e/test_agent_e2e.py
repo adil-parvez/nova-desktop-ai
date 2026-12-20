@@ -415,3 +415,28 @@ async def test_never_closes_users_window_unless_asked(make_services):
                                fake_kw={"already_open": {"chrome": "Parvej - Claude Code - Google Chrome"}})
     t = await run_to_end(svc, "Open Notepad")
     assert t.steps[0].status == "blocked" and any("Parvej" in w.title for w in fc.windows)
+
+
+async def test_stuck_menu_drops_the_blocked_tool_and_adds_the_one_named(make_services):
+    """Regression: the real model repeated a blocked type_text in the browser instead of
+    opening Notepad; the block now names launch_app and type_text is not offered next."""
+    svc, fc, prov = make_services([
+        {"goal": "x", "clarification": "", "steps": [
+            {"do": "Open the page", "tool": "open_web_page"},
+            {"do": "Type it", "tool": "type_text"}]},
+        act("open_web_page", url="example.com"),
+        act("type_text", text="Example Domain"),
+        act("launch_app", app="notepad"), act("type_text", text="Example Domain"), finish()])
+    from nova.computer.fake import FakeWindow
+
+    fc.windows.append(FakeWindow(handle=999, app="chrome", title="Example Domain - Google Chrome"))
+    fc.focused = 999  # NOVA's browser window in front
+    t = await run_to_end(svc, "Open example.com and copy its heading into Notepad")
+    assert [s.status for s in t.steps] == ["done", "blocked", "done", "done"]
+    assert "launch_app with app 'notepad'" in t.steps[1].result
+    menu = [v["properties"]["tool"]["const"]
+            for v in prov.calls[3]["schema"]["properties"]["action"]["anyOf"]]
+    assert "type_text" not in menu and "launch_app" in menu and "finish" in menu
+    # The repaired plan opens Notepad before typing.
+    assert svc.db.get_task(t.id).plan["tools"] == ["open_web_page", "launch_app", "type_text",
+                                                    "finish"]

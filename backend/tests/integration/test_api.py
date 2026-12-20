@@ -97,6 +97,9 @@ def test_task_lifecycle_with_events(client_for, approved):
             types = []
             while "task.finished" not in types:
                 types.append(ws.receive_json()["type"])
+            # Close from the client first, so the server handler ends on the disconnect and
+            # not by being cancelled (an occasional CancelledError on Windows).
+            ws.close()
         t = wait_status(c, tid)
     assert t["status"] == "completed" and len(t["steps"]) == 3
     for needed in ("task.plan", "step.started", "step.finished", "agent.control"):

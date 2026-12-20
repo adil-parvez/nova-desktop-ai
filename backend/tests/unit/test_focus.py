@@ -51,3 +51,41 @@ def test_windows_match_by_app_name():
     assert window_matches("ocr.png", "Photos.exe", "Photos")
     assert window_matches("Untitled - Notepad", "notepad.exe", "notepad")
     assert not window_matches("ocr.png", "Photos.exe", "Notepad")
+
+
+def test_repair_plan_fixes_the_real_models_mistakes():
+    from nova.agent.focus import repair_plan
+
+    # Task 8: two folder listings in a row became one step.
+    steps, tools = repair_plan(["List files", "Check c.pdf", "Rename", "Delete"],
+                               ["list_folder", "list_folder", "rename_file", "delete_files"],
+                               launches={}, asked_to_save=False)
+    assert tools == ["list_folder", "rename_file", "delete_files", "finish"]
+    # Task 6, round 1: no Notepad, and an unrequested save.
+    steps, tools = repair_plan(["Open page", "Read it", "Save to Notepad"],
+                               ["open_web_page", "read_web_page", "save_file"],
+                               launches={"notepad": "Notepad"}, asked_to_save=False)
+    assert tools == ["open_web_page", "read_web_page", "launch_app", "finish"]
+    assert steps[2] == "Open Notepad"
+    # Task 6, round 2: typing before Notepad is open.
+    steps, tools = repair_plan(
+        ["Open", "Read", "Copy", "Open Notepad", "Paste", "Save"],
+        ["open_web_page", "read_web_page", "type_text", "launch_app", "type_text", "save_file"],
+        launches={"notepad": "Notepad"}, asked_to_save=False)
+    assert tools == ["open_web_page", "read_web_page", "launch_app", "type_text", "finish"]
+    # Typing first, opening later, typing nowhere else: open first.
+    _, tools = repair_plan(["Type", "Open Notepad"], ["type_text", "launch_app"],
+                           launches={"notepad": "Notepad"}, asked_to_save=True)
+    assert tools == ["launch_app", "type_text", "finish"]
+
+
+def test_exact_text_is_added_when_the_answer_leaves_some_out():
+    from nova.agent.engine import _with_exact_text
+
+    text = "NOVA OCR CHECK 7\nThe quick brown fox jumps over the lazy dog"
+    ask = "Read all the text in the Photos window and tell me exactly what it says."
+    short = _with_exact_text(ask, "It says: The quick brown fox jumps over the lazy dog", text)
+    assert short.endswith(text) and "exactly as NOVA read it" in short
+    full = "It says NOVA OCR CHECK 7 and The quick brown fox jumps over the lazy dog"
+    assert _with_exact_text(ask, full, text) == full
+    assert _with_exact_text("Open Notepad", "Done.", text) == "Done."

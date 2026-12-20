@@ -204,3 +204,13 @@ async def test_tabs(ctx):
     await _open(ctx)
     assert "<- current" in (await run(ctx, "list_tabs")).message
     assert (await run(ctx, "switch_tab", index=0)).ok
+
+
+async def test_filling_a_dropdown_chooses_the_matching_option(ctx):
+    await _open(ctx)
+    r = await risk(ctx, "fill_web_field", ref="e2", text="support")
+    assert r.risk == Risk.SAFE and "Choose" in r.description
+    res = await run(ctx, "fill_web_field", ref="e2", text="support")
+    assert res.ok and ctx.browser.values["e2"] == "Support"
+    r = await risk(ctx, "fill_web_field", ref="e2", text="Billing")
+    assert r.risk == Risk.DENY and "choose_web_option" in r.deny_reason and "Sales" in r.deny_reason

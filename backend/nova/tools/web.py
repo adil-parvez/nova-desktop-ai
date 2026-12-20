@@ -153,6 +153,14 @@ class ClickWeb(Tool):
         return ToolResult(ok=True, message=await page_view(ctx, f"Clicked {a.ref}."))
 
 
+def _matching_option(options: list[str], text: str) -> str | None:
+    want = text.strip().lower()
+    for o in options:
+        if o.strip().lower() == want:
+            return o
+    return None
+
+
 class FillWebField(Tool):
     name = "fill_web_field"
     summary = "Type text into a field on the web page by its ref (replaces what is there)."
@@ -181,11 +189,27 @@ class FillWebField(Tool):
                                "type it in NOVA's browser.")
         if _luhn_card(a.text):
             return _deny(desc, "That looks like a card number. NOVA never types card details.")
+        if el.tag == "select":
+            # The model often "fills" a drop-down with the option it wants (seen with the
+            # real model: it got stuck on the Topic list). Choosing that option is the same
+            # thing, so do it when the text names one of the options.
+            if _matching_option(el.options, a.text) is not None:
+                return Assessment(risk=Risk.SAFE,
+                                  description=f"Choose '{a.text[:60]}' in '{field}' on the web page")
+            return _deny(desc, f"{a.ref} is a drop-down list. Use choose_web_option with one of: "
+                               + ", ".join(el.options[:20]))
         if not el.editable:
             return _deny(desc, f"{a.ref} is not a text field. Use click_web or choose_web_option.")
         return Assessment(risk=Risk.SAFE, description=desc)
 
     async def run(self, a, ctx):
+        el = await _element(ctx, a.ref)
+        if el.tag == "select":
+            option = _matching_option(el.options, a.text) or a.text
+            chosen = await ctx.web(ctx.browser.choose, a.ref, option)
+            ok = chosen.strip().lower() == option.strip().lower()
+            return ToolResult(ok=ok, verified=ok, message=f"{a.ref} is a drop-down list; chose "
+                                                          f"'{chosen}'.")
         value = await ctx.web(ctx.browser.fill, a.ref, a.text)
         ok = value.strip() == a.text.strip()
         return ToolResult(ok=ok, verified=ok, message=(
