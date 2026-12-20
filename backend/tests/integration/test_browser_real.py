@@ -1,0 +1,156 @@
+"""NOVA's browser against a real Chromium and a local test site.
+
+Runs where a Chromium is available: NOVA_TEST_CHROMIUM=<path to chrome>, or one that
+`playwright install chromium` put in place. Headless, and without Chrome's sandbox
+only because CI runners do not allow it; NOVA itself always runs with the sandbox.
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from nova.browser.controller import PlaywrightBrowser
+from nova.computer.base import AutomationError
+from tests.web_support.server import TestSite
+
+
+def _chromium() -> str | None:
+    path = os.environ.get("NOVA_TEST_CHROMIUM")
+    if path and Path(path).exists():
+        return path
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            exe = p.chromium.executable_path
+            if Path(exe).exists():
+                return exe
+    except Exception:  # noqa: BLE001
+        pass
+    for cand in ("/opt/pw-browsers/chromium",):
+        if Path(cand).exists():
+            return cand
+    return None
+
+
+CHROMIUM = _chromium()
+if CHROMIUM is None and os.environ.get("NOVA_REQUIRE_BROWSER_TESTS"):
+    raise RuntimeError("NOVA_REQUIRE_BROWSER_TESTS is set but no Chromium was found")
+pytestmark = pytest.mark.skipif(CHROMIUM is None, reason="no Chromium for browser tests")
+
+
+@pytest.fixture(scope="module")
+def site():
+    with TestSite() as s:
+        yield s
+
+
+@pytest.fixture
+def browser(tmp_path):
+    b = PlaywrightBrowser(tmp_path / "profile", executable_path=CHROMIUM, headless=True,
+                          sandbox=False)
+    yield b
+    b.close()
+
+
+def _ref(snapshot: str, needle: str) -> str:
+    for line in snapshot.splitlines():
+        if needle in line and "[ref=" in line:
+            return line.split("[ref=")[1].split("]")[0]
+    raise AssertionError(f"{needle!r} not in snapshot:\n{snapshot}")
+
+
+def test_snapshot_lists_parts_with_refs_and_absolute_links(browser, site):
+    browser.open(site.url + "/")
+    snap = browser.snapshot(3000).text
+    assert 'link "About this site"' in snap and "[ref=e" in snap
+    assert f"/url: {site.url}/about.html" in snap
+    assert "[cursor=pointer]" not in snap and "- generic [ref=" not in snap
+
+
+def test_click_link_and_go_back(browser, site):
+    browser.open(site.url + "/")
+    ref = _ref(browser.snapshot(3000).text, "About this site")
+    assert browser.element(ref).href.endswith("/about.html")
+    page = browser.click(ref)
+    assert page.title == "About the test site"
+    assert "7 pages" in browser.read(2000).text
+    assert browser.back().title == "NOVA test site"
+
+
+def test_stale_or_bad_ref_is_reported(browser, site):
+    browser.open(site.url + "/")
+    with pytest.raises(AutomationError, match="list_page_parts"):
+        browser.element("e999")
+    with pytest.raises(AutomationError, match="not a page part reference"):
+        browser.element("button")
+
+
+def test_fill_choose_and_submit_form(browser, site):
+    browser.open(site.url + "/form.html")
+    snap = browser.snapshot(3000).text
+    name, email = _ref(snap, 'textbox "Full name"'), _ref(snap, 'textbox "Email"')
+    topic, send = _ref(snap, 'combobox "Topic"'), _ref(snap, 'button "Send message"')
+    assert browser.element(name).editable and not browser.element(name).is_submit
+    assert browser.element(send).is_submit
+    assert browser.element(topic).options == ["Sales", "Support", "Other"]
+    assert browser.fill(name, "Alice Rahman") == "Alice Rahman"
+    assert browser.fill(email, "alice@example.com") == "alice@example.com"
+    assert browser.choose(topic, "Support") == "Support"
+    page = browser.click(send)
+    assert page.title == "Thank you"
+    assert site.submissions[-1] == {"name": "Alice Rahman", "email": "alice@example.com",
+                                    "topic": "Support", "message": ""}
+
+
+def test_enter_in_a_form_field_is_seen_as_in_form(browser, site):
+    browser.open(site.url + "/form.html")
+    ref = _ref(browser.snapshot(3000).text, 'textbox "Full name"')
+    browser.fill(ref, "Bob")
+    focused = browser.focused()
+    assert focused is not None and focused.in_form
+
+
+def test_sensitive_pages_are_flagged(browser, site):
+    browser.open(site.url + "/signin.html")
+    s = browser.signals()
+    assert s.password_field and not s.card_field
+    pw = browser.element(_ref(browser.snapshot(3000).text, 'textbox "Password"'))
+    assert pw.type == "password" and pw.autocomplete == "current-password"
+    browser.open(site.url + "/checkout.html")
+    assert browser.signals().card_field
+    browser.open(site.url + "/human.html")
+    assert browser.signals().captcha
+    browser.open(site.url + "/about.html")
+    assert browser.signals().notice() == ""
+
+
+def test_new_tab_is_followed_and_listed(browser, site):
+    browser.open(site.url + "/")
+    page = browser.click(_ref(browser.snapshot(3000).text, "Open the news"))
+    assert page.title == "Test news"
+    tabs = browser.tabs()
+    assert len(tabs) == 2 and tabs[1].current
+    assert browser.switch_tab(0).title == "NOVA test site"
+
+
+def test_download_only_into_the_chosen_folder(browser, site, tmp_path):
+    browser.open(site.url + "/")
+    ref = _ref(browser.snapshot(3000).text, "Download the report")
+    assert browser.element(ref).download
+    browser.click(ref)  # no folder set: cancelled
+    folder = tmp_path / "approved"
+    folder.mkdir()
+    browser.set_download_dir(folder)
+    browser.click(ref)
+    browser._current().wait_for_timeout(1000)
+    files = list(folder.iterdir())
+    assert [f.name for f in files] == ["report.txt"]
+    assert "All good." in files[0].read_text()
+
+
+def test_keys_outside_the_list_are_refused(browser, site):
+    browser.open(site.url + "/")
+    with pytest.raises(AutomationError, match="not allowed"):
+        browser.press("Control+W")

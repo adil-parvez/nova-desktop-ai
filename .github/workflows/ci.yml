@@ -17,7 +17,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --python 3.12
       - run: uv run ruff check nova tests
+      - run: uv run playwright install --with-deps chromium
       - run: uv run pytest -q
+        env: { NOVA_REQUIRE_BROWSER_TESTS: "1" }
 
   desktop-linux:
     runs-on: ubuntu-latest
@@ -45,6 +47,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --python 3.12
       - run: uv run pytest -q tests/unit tests/integration tests/e2e
+        env:
+          # NOVA's browser tools against the runner's real Google Chrome.
+          NOVA_TEST_CHROMIUM: C:\Program Files\Google\Chrome\Application\chrome.exe
+          NOVA_REQUIRE_BROWSER_TESTS: "1"
       - run: uv run pytest -q -s -m windows tests/windows
         env: { NOVA_ALLOW_DESKTOP_TESTS: "1" }
 

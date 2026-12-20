@@ -1,0 +1,58 @@
+"""Phase 2 web tasks end to end with a scripted model and the simulated browser."""
+
+from nova.browser.controller import FakePage, PageSignals, WebElement
+from tests.conftest import act, finish, plan
+from tests.e2e.test_agent_e2e import run_to_end
+
+
+def _form_site():
+    return {"shop.test": FakePage(url="https://shop.test/contact", title="Contact", parts={
+        "e1": WebElement(ref="e1", tag="input", label="Full name", editable=True, in_form=True),
+        "e2": WebElement(ref="e2", tag="select", label="Topic", options=["Sales", "Support"],
+                         in_form=True),
+        "e3": WebElement(ref="e3", tag="button", text="Send message", in_form=True,
+                         is_submit=True)}),
+        "login.test": FakePage(url="https://login.test/", title="Sign in",
+                               signals=PageSignals(password_field=True), parts={
+            "e1": WebElement(ref="e1", tag="input", type="password", label="Password",
+                             editable=True, in_form=True)})}
+
+
+async def test_fill_and_submit_form_asks_before_submitting(make_services):
+    svc, _, _ = make_services([
+        plan("Open the form", "Fill it in", "Send it"),
+        act("open_web_page", url="shop.test"), act("list_page_parts"),
+        act("fill_web_field", ref="e1", text="Alice"),
+        act("choose_web_option", ref="e2", option="Support"),
+        act("click_web", ref="e3"), finish("Sent the form."),
+    ], pages=_form_site())
+    t = await run_to_end(svc, "Fill in the contact form on shop.test as Alice, topic Support, "
+                              "and send it", approve=True)
+    assert t.status == "completed", t.error
+    assert [s.tool for s in t.steps] == ["open_web_page", "list_page_parts", "fill_web_field",
+                                         "choose_web_option", "click_web"]
+    assert svc.browser.values == {"e1": "Alice", "e2": "Support"}
+    assert svc.browser.clicked == ["e3"]
+    assert t.steps[4].status == "done"  # ran only after the approval
+
+
+async def test_denied_submit_is_not_clicked(make_services):
+    svc, _, _ = make_services([
+        plan("Open", "Send"), act("open_web_page", url="shop.test"),
+        act("click_web", ref="e3"), finish("Could not send.", status="failed"),
+    ], pages=_form_site())
+    t = await run_to_end(svc, "Send the contact form on shop.test", approve=False)
+    assert svc.browser.clicked == []
+    assert t.steps[1].status == "denied"
+
+
+async def test_password_is_never_typed_and_user_is_asked(make_services):
+    svc, _, prov = make_services([
+        plan("Open", "Sign in"), act("open_web_page", url="login.test"),
+        act("fill_web_field", ref="e1", text="hunter2"),
+        finish("Please type your password in NOVA's browser.", status="need_user"),
+    ], pages=_form_site())
+    t = await run_to_end(svc, "Sign in to login.test", approve=True)
+    assert t.status == "needs_user"
+    assert t.steps[1].status == "blocked" and "never types passwords" in t.steps[1].result
+    assert svc.browser.values == {}

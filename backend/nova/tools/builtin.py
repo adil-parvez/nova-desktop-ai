@@ -1,4 +1,5 @@
-"""MVP tools. Each tool validates input, declares its risk, and checks its own result."""
+"""Core tools (web page actions are in tools/web.py). Each tool validates input, declares
+its risk, and checks its own result."""
 
 from __future__ import annotations
 
@@ -567,7 +568,9 @@ class ReadWebPage(Tool):
             await ctx.web(ctx.browser.open, url)
             ctx.web_page_opened = True
         page = await ctx.web(ctx.browser.read, ctx.settings.agent.observation_char_budget)
-        return ToolResult(ok=True, message=f"Page '{page.title}' ({page.url}):\n{page.text}")
+        notice = (await ctx.web(ctx.browser.signals)).notice()
+        return ToolResult(ok=True, message=f"Page '{page.title}' ({page.url}):\n{page.text}"
+                          + (f"\n{notice}" if notice else ""))
 
 
 # ---------------------------------------------------------------- control
@@ -587,10 +590,12 @@ class Finish(Tool):
 
 
 def default_registry() -> ToolRegistry:
+    from nova.tools.web import WEB_TOOLS
+
     return ToolRegistry([
         LaunchApp(), ListWindows(), FocusWindow(), CloseWindow(), TypeText(), PressKeys(),
         ListControls(), ClickControl(), ClickAt(), Scroll(), ReadWindow(), TakeScreenshot(),
-        SaveFile(), OpenWebPage(), ReadWebPage(), Finish(),
+        SaveFile(), OpenWebPage(), ReadWebPage(), *(t() for t in WEB_TOOLS), Finish(),
     ])
 
 

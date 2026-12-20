@@ -1,9 +1,14 @@
-"""Minimal browser control for the MVP: open a URL in a NOVA-owned browser window and
-read its visible text. Form filling and clicking page elements are Phase 2.
+"""NOVA's own browser: open pages, read them, and act on their parts.
 
 Uses Playwright's sync API on its own thread. It drives the installed Chrome or
 Edge (``channel``) with a separate NOVA profile, so the user's own browser profile,
 passwords and cookies are never touched.
+
+Pages are shown to the model as an accessibility snapshot in Playwright's "ai" mode:
+a short outline of links, buttons and fields, each with a reference such as ``e7``.
+The model acts on a part by its reference (``get_by_ref``), never by guessing pixels.
+Before any action the tools read the part's details (``element``) and the page's
+sensitive signals (``signals``) so the safety policy can decide.
 """
 
 from __future__ import annotations
@@ -11,7 +16,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 from pydantic import BaseModel
 
@@ -24,13 +29,82 @@ class PageText(BaseModel):
     text: str
 
 
+class WebElement(BaseModel):
+    """What the safety policy needs to know about one part of a page."""
+
+    ref: str
+    tag: str = ""
+    type: str = ""           # input type, lower case
+    role: str = ""
+    name: str = ""           # name / aria-label / id
+    label: str = ""          # text of its <label>s
+    text: str = ""           # visible text or value
+    placeholder: str = ""
+    autocomplete: str = ""
+    href: str = ""
+    download: bool = False   # <a download>
+    target: str = ""         # link target, e.g. _blank
+    in_form: bool = False
+    form_action: str = ""
+    is_submit: bool = False
+    editable: bool = False   # can be filled
+    options: list[str] = []
+
+    def words(self) -> str:
+        return " ".join([self.name, self.label, self.text, self.placeholder,
+                         self.autocomplete, self.type]).lower()
+
+
+class PageSignals(BaseModel):
+    """Things on the page that NOVA must leave to the user."""
+
+    password_field: bool = False
+    one_time_code: bool = False
+    card_field: bool = False
+    captcha: bool = False
+
+    def notice(self) -> str:
+        found = [n for n, on in (("a password field", self.password_field),
+                                 ("a one-time code field", self.one_time_code),
+                                 ("card payment fields", self.card_field),
+                                 ("a CAPTCHA or human check", self.captcha)) if on]
+        if not found:
+            return ""
+        return ("NOTE: this page has " + ", ".join(found) + ". NOVA never types passwords, codes "
+                "or card details and never solves CAPTCHAs. If the task needs that step, call "
+                "finish with status need_user and ask the user to do it in NOVA's browser.")
+
+
+class TabInfo(BaseModel):
+    index: int
+    title: str
+    url: str
+    current: bool
+
+
 class BrowserController(Protocol):
     def open(self, url: str) -> PageText: ...
     def read(self, char_budget: int) -> PageText: ...
+    def snapshot(self, char_budget: int) -> PageText: ...
+    def element(self, ref: str) -> WebElement: ...
+    def focused(self) -> WebElement | None: ...
+    def signals(self) -> PageSignals: ...
+    def click(self, ref: str) -> PageText: ...
+    def fill(self, ref: str, text: str) -> str: ...
+    def choose(self, ref: str, option: str) -> str: ...
+    def press(self, key: str) -> PageText: ...
+    def scroll(self, direction: str) -> None: ...
+    def back(self) -> PageText: ...
+    def tabs(self) -> list[TabInfo]: ...
+    def switch_tab(self, index: int) -> PageText: ...
+    def set_download_dir(self, folder: Path | None) -> None: ...
     def close(self) -> None: ...
 
 
 ALLOWED_SCHEMES = {"http", "https"}
+PAGE_KEYS = {"Enter", "Tab", "Shift+Tab", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft",
+             "ArrowRight", "PageDown", "PageUp", "Home", "End", "Space"}
+_REF = re.compile(r"^(f\d{1,4})?e\d{1,5}$")  # "e7", or "f1e7" after a navigation
 
 
 def normalise_url(raw: str) -> str:
@@ -46,13 +120,107 @@ def normalise_url(raw: str) -> str:
     return raw
 
 
+def search_url(template: str, query: str) -> str:
+    return normalise_url(template.replace("{query}", quote_plus(query.strip())))
+
+
+def check_ref(ref: str) -> str:
+    ref = ref.strip()
+    if not _REF.match(ref):
+        raise AutomationError(f"'{ref}' is not a page part reference. Use a ref such as e7 "
+                              "from list_page_parts.")
+    return ref
+
+
+_NOISE = re.compile(r" \[(?:active|cursor=pointer)\]")
+_BARE_GENERIC = re.compile(r"^(\s*)- generic \[ref=(f\d+)?e\d+\]:?\s*$")
+
+
+def compact_snapshot(snap: str, base_url: str, char_budget: int) -> str:
+    """Shorten an "ai" snapshot for a small model: drop unnamed wrapper lines and noise,
+    make links absolute, and cut to the budget at a line boundary."""
+    out: list[str] = []
+    for line in snap.splitlines():
+        line = _NOISE.sub("", line)
+        if _BARE_GENERIC.match(line):
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("- /url:"):
+            url = stripped[len("- /url:"):].strip()
+            line = line[: len(line) - len(stripped)] + "- /url: " + urljoin(base_url, url)
+        out.append(line)
+    text = "\n".join(out)
+    if len(text) > char_budget:
+        cut = text.rfind("\n", 0, char_budget)
+        text = text[: cut if cut > 0 else char_budget] + "\n- (more parts below; use scroll_web)"
+    return text
+
+
+_ELEMENT_JS = """e => {
+  const tag = e.tagName.toLowerCase();
+  const type = (e.getAttribute('type') || '').toLowerCase();
+  const f = e.form || e.closest('form');
+  const labels = e.labels ? Array.from(e.labels).map(l => l.innerText).join(' ') : '';
+  const editable = (tag === 'input' && !['submit','button','image','reset','checkbox','radio',
+                     'file','hidden','range','color'].includes(type)) || tag === 'textarea'
+                   || e.isContentEditable;
+  const submitBtn = (tag === 'button' && (type === '' || type === 'submit') && !!f)
+                    || (tag === 'input' && (type === 'submit' || type === 'image'));
+  return {
+    tag, type, role: e.getAttribute('role') || '',
+    name: e.getAttribute('aria-label') || e.getAttribute('name') || e.id || '',
+    label: labels.slice(0, 200),
+    text: ((tag === 'input' || tag === 'textarea') ? '' : (e.innerText || '')).slice(0, 200),
+    placeholder: e.getAttribute('placeholder') || '',
+    autocomplete: (e.getAttribute('autocomplete') || '').toLowerCase(),
+    href: e.href ? String(e.href) : '',
+    download: e.hasAttribute && e.hasAttribute('download'),
+    target: (e.getAttribute && e.getAttribute('target')) || '',
+    in_form: !!f, form_action: f ? (f.getAttribute('action') || '') : '',
+    is_submit: submitBtn, editable,
+    options: tag === 'select' ? Array.from(e.options).map(o => o.label || o.text) : [],
+  };
+}"""
+
+_SIGNALS_JS = """() => {
+  const vis = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const inputs = Array.from(document.querySelectorAll('input')).filter(vis);
+  const ac = i => (i.getAttribute('autocomplete') || '').toLowerCase();
+  const words = i => [i.name, i.id, i.placeholder, i.getAttribute('aria-label')].join(' ');
+  const frames = Array.from(document.querySelectorAll('iframe')).map(f => f.src || '');
+  const text = (document.body ? document.body.innerText : '').slice(0, 20000);
+  return {
+    password_field: inputs.some(i => i.type === 'password'),
+    one_time_code: inputs.some(i => ac(i).includes('one-time-code')),
+    card_field: inputs.some(i => /cc-(number|csc|exp)/.test(ac(i))
+                 || /card.?number|cvv|cvc|security.?code/i.test(words(i))),
+    captcha: frames.some(s => /recaptcha|hcaptcha|turnstile|captcha/i.test(s))
+             || /verify you are (a )?human|i'm not a robot|complete the captcha/i.test(text),
+  };
+}"""
+
+
 class PlaywrightBrowser:
-    def __init__(self, profile_dir: Path, channels: tuple[str, ...] = ("chrome", "msedge")):
+    def __init__(self, profile_dir: Path, channels: tuple[str, ...] = ("chrome", "msedge"), *,
+                 executable_path: str | None = None, headless: bool = False,
+                 sandbox: bool = True):
         self.profile_dir = profile_dir
         self.channels = channels
+        self.executable_path = executable_path  # tests only
+        self.headless = headless                # tests only
+        self.sandbox = sandbox                  # tests only; Chrome's sandbox stays on for users
+        self.download_dir: Path | None = None
         self._pw = None
         self._ctx = None
         self._page = None
+
+    # ------------------------------------------------------------ lifecycle
+    def _launch(self, **kw):
+        assert self._pw is not None
+        return self._pw.chromium.launch_persistent_context(
+            str(self.profile_dir), headless=self.headless, no_viewport=not self.headless,
+            # Playwright disables Chrome's sandbox by default; keep it on.
+            chromium_sandbox=self.sandbox, accept_downloads=True, **kw)
 
     def _ensure(self):
         if self._page is not None and not self._page.is_closed():
@@ -63,21 +231,88 @@ class PlaywrightBrowser:
             raise AutomationError("Browser support is not installed.") from e
         if self._pw is None:
             self._pw = sync_playwright().start()
-        last: Exception | None = None
-        for ch in self.channels:
-            try:
-                self._ctx = self._pw.chromium.launch_persistent_context(
-                    str(self.profile_dir), channel=ch, headless=False, no_viewport=True,
-                    # Playwright disables Chrome's sandbox by default; keep it on.
-                    chromium_sandbox=True)
-                break
-            except Exception as e:  # noqa: BLE001
-                last = e
         if self._ctx is None:
-            raise AutomationError(f"Could not start Chrome or Edge: {last}")
-        self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+            last: Exception | None = None
+            attempts = [{"executable_path": self.executable_path}] if self.executable_path \
+                else [{"channel": ch} for ch in self.channels]
+            for kw in attempts:
+                try:
+                    self._ctx = self._launch(**kw)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    last = e
+            if self._ctx is None:
+                raise AutomationError(f"Could not start Chrome or Edge: {last}")
+            # Links that open a new tab: follow them, so the model sees the new page.
+            self._ctx.on("page", self._adopt)
+        live = [p for p in self._ctx.pages if not p.is_closed()]
+        self._page = live[-1] if live else self._ctx.new_page()
+        self._watch(self._page)
         return self._page
 
+    def _adopt(self, page) -> None:
+        self._page = page
+        self._watch(page)
+
+    def _watch(self, page) -> None:
+        page.on("download", self._on_download)
+
+    def _on_download(self, download) -> None:
+        # Only to an approved folder chosen by the tool that allowed the click.
+        if self.download_dir is None:
+            download.cancel()
+            return
+        name = Path(download.suggested_filename).name or "download"
+        target = self.download_dir / name
+        stem, suffix, n = target.stem, target.suffix, 1
+        while target.exists():
+            target = self.download_dir / f"{stem} ({n}){suffix}"
+            n += 1
+        download.save_as(str(target))
+
+    def set_download_dir(self, folder: Path | None) -> None:
+        self.download_dir = folder
+
+    def _current(self):
+        if self._page is None or self._page.is_closed():
+            if self._ctx is not None:
+                live = [p for p in self._ctx.pages if not p.is_closed()]
+                if live:
+                    self._page = live[-1]
+                    return self._page
+            raise AutomationError("No NOVA browser window is open. Open a web page first.")
+        return self._page
+
+    def _closed(self, e: Exception) -> AutomationError | None:
+        if "closed" in str(e).lower():
+            # The user (or a crash) closed NOVA's browser. Reset so the next
+            # open_web_page starts a fresh one.
+            self._page = self._ctx = None
+            return AutomationError("NOVA's browser window was closed. Open the page again "
+                                   "with open_web_page.")
+        return None
+
+    def _settle(self, page) -> None:
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _locate(self, ref: str):
+        page = self._current()
+        loc = page.get_by_ref(check_ref(ref))
+        try:
+            if loc.count() == 0:
+                raise AutomationError(f"There is no part {ref} on the page now. The page may have "
+                                      "changed: call list_page_parts again.")
+        except AutomationError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise AutomationError(f"There is no part {ref} on the page now. Call "
+                                  "list_page_parts again.") from e
+        return loc
+
+    # ------------------------------------------------------------ reading
     def open(self, url: str) -> PageText:
         target = normalise_url(url)
         page = self._ensure()
@@ -92,21 +327,140 @@ class PlaywrightBrowser:
         return PageText(url=page.url, title=page.title(), text="")
 
     def read(self, char_budget: int) -> PageText:
-        if self._page is None or self._page.is_closed():
-            raise AutomationError("No NOVA browser window is open. Open a web page first.")
+        page = self._current()
         try:
-            text = self._page.inner_text("body", timeout=10000)
+            text = page.inner_text("body", timeout=10000)
         except Exception as e:  # noqa: BLE001
-            if "closed" in str(e).lower():
-                # The user (or a crash) closed NOVA's browser. Reset so the next
-                # open_web_page starts a fresh one.
-                self._page = self._ctx = None
-                raise AutomationError("NOVA's browser window was closed. Open the page again "
-                                      "with open_web_page.") from e
-            raise AutomationError(f"Could not read the page: {e}") from e
+            raise self._closed(e) or AutomationError(f"Could not read the page: {e}") from e
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        return PageText(url=self._page.url, title=self._page.title(),
-                        text="\n".join(lines)[:char_budget])
+        return PageText(url=page.url, title=page.title(), text="\n".join(lines)[:char_budget])
+
+    def snapshot(self, char_budget: int) -> PageText:
+        page = self._current()
+        try:
+            snap = page.aria_snapshot(mode="ai", timeout=10000)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not read the page: {e}") from e
+        return PageText(url=page.url, title=page.title(),
+                        text=compact_snapshot(snap, page.url, char_budget))
+
+    def element(self, ref: str) -> WebElement:
+        loc = self._locate(ref)
+        try:
+            info = loc.first.evaluate(_ELEMENT_JS)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not inspect {ref}: {e}") from e
+        return WebElement(ref=ref, **info)
+
+    def focused(self) -> WebElement | None:
+        page = self._current()
+        try:
+            handle = page.evaluate_handle("() => document.activeElement")
+            el = handle.as_element()
+            if el is None:
+                return None
+            info = el.evaluate(_ELEMENT_JS)
+        except Exception:  # noqa: BLE001
+            return None
+        if info.get("tag") in ("body", "html"):
+            return None
+        return WebElement(ref="", **info)
+
+    def signals(self) -> PageSignals:
+        page = self._current()
+        try:
+            return PageSignals(**page.evaluate(_SIGNALS_JS))
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not check the page: {e}") from e
+
+    # ------------------------------------------------------------ acting
+    def click(self, ref: str) -> PageText:
+        loc = self._locate(ref)
+        page = self._current()
+        before = len(self._ctx.pages) if self._ctx is not None else 0
+        try:
+            new_tab = (loc.first.get_attribute("target", timeout=2000) or "") == "_blank"
+            loc.first.click(timeout=10000)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not click {ref}: {e}") from e
+        # Let a new tab (target=_blank or window.open) arrive; it becomes the current page.
+        waited = 0
+        while waited < (3000 if new_tab else 300):
+            page.wait_for_timeout(100)
+            waited += 100
+            if self._ctx is not None and len(self._ctx.pages) > before:
+                break
+        page = self._current()
+        self._settle(page)
+        return PageText(url=page.url, title=page.title(), text="")
+
+    def fill(self, ref: str, text: str) -> str:
+        loc = self._locate(ref)
+        try:
+            loc.first.fill(text, timeout=10000)
+            return loc.first.input_value(timeout=5000) if loc.first.evaluate(
+                "e => 'value' in e") else loc.first.inner_text(timeout=5000)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not fill {ref}: {e}") from e
+
+    def choose(self, ref: str, option: str) -> str:
+        loc = self._locate(ref)
+        try:
+            try:
+                loc.first.select_option(label=option, timeout=5000)
+            except Exception:  # noqa: BLE001
+                loc.first.select_option(value=option, timeout=5000)
+            return loc.first.evaluate("e => e.options[e.selectedIndex] ? "
+                                      "(e.options[e.selectedIndex].label || e.value) : ''")
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(
+                f"Could not choose '{option}' in {ref}. Check the option names with "
+                "list_page_parts.") from e
+
+    def press(self, key: str) -> PageText:
+        if key not in PAGE_KEYS:
+            raise AutomationError(f"Key '{key}' is not allowed. Use one of: {', '.join(sorted(PAGE_KEYS))}.")
+        page = self._current()
+        try:
+            page.keyboard.press(key)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not press {key}: {e}") from e
+        page = self._current()
+        self._settle(page)
+        return PageText(url=page.url, title=page.title(), text="")
+
+    def scroll(self, direction: str) -> None:
+        page = self._current()
+        try:
+            page.mouse.wheel(0, 700 if direction == "down" else -700)
+            page.wait_for_timeout(300)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not scroll: {e}") from e
+
+    def back(self) -> PageText:
+        page = self._current()
+        try:
+            page.go_back(wait_until="domcontentloaded", timeout=15000)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not go back: {e}") from e
+        return PageText(url=page.url, title=page.title(), text="")
+
+    def tabs(self) -> list[TabInfo]:
+        if self._ctx is None:
+            return []
+        cur = self._page
+        return [TabInfo(index=i, title=p.title(), url=p.url, current=p is cur)
+                for i, p in enumerate(q for q in self._ctx.pages if not q.is_closed())]
+
+    def switch_tab(self, index: int) -> PageText:
+        if self._ctx is None:
+            raise AutomationError("No NOVA browser window is open.")
+        pages = [p for p in self._ctx.pages if not p.is_closed()]
+        if not 0 <= index < len(pages):
+            raise AutomationError(f"There is no tab {index}. Use list_tabs.")
+        self._page = pages[index]
+        self._page.bring_to_front()
+        return PageText(url=self._page.url, title=self._page.title(), text="")
 
     def close(self) -> None:
         try:
@@ -118,24 +472,118 @@ class PlaywrightBrowser:
             self._ctx = self._pw = self._page = None
 
 
+class FakePage(BaseModel):
+    url: str
+    title: str
+    text: str = ""
+    parts: dict[str, WebElement] = {}
+    signals: PageSignals = PageSignals()
+    # ref -> host to go to when clicked
+    links: dict[str, str] = {}
+
+
 class FakeBrowser:
-    """Serves canned pages for tests."""
+    """Serves canned pages for tests. Pages are keyed by host."""
 
-    def __init__(self, pages: dict[str, PageText] | None = None):
-        self.pages = pages or {}
-        self.current: PageText | None = None
+    def __init__(self, pages: dict[str, PageText | FakePage] | None = None):
+        self.pages: dict[str, FakePage] = {
+            k: (v if isinstance(v, FakePage) else FakePage(**v.model_dump()))
+            for k, v in (pages or {}).items()}
+        self.current: FakePage | None = None
+        self.history: list[FakePage] = []
+        self.values: dict[str, str] = {}
+        self.clicked: list[str] = []
+        self.pressed: list[str] = []
+        self.download_dir: Path | None = None
 
-    def open(self, url: str) -> PageText:
-        u = normalise_url(url)
+    def _go(self, host_or_url: str) -> PageText:
+        u = normalise_url(host_or_url)
         host = urlparse(u).netloc
-        self.current = self.pages.get(host) or PageText(url=u, title=host, text=f"Welcome to {host}")
+        if self.current is not None:
+            self.history.append(self.current)
+        self.current = self.pages.get(host) or FakePage(url=u, title=host, text=f"Welcome to {host}")
         return PageText(url=self.current.url, title=self.current.title, text="")
 
-    def read(self, char_budget: int) -> PageText:
+    def _cur(self) -> FakePage:
         if self.current is None:
             raise AutomationError("No NOVA browser window is open. Open a web page first.")
-        return PageText(url=self.current.url, title=self.current.title,
-                        text=self.current.text[:char_budget])
+        return self.current
+
+    def open(self, url: str) -> PageText:
+        return self._go(url)
+
+    def read(self, char_budget: int) -> PageText:
+        c = self._cur()
+        return PageText(url=c.url, title=c.title, text=c.text[:char_budget])
+
+    def snapshot(self, char_budget: int) -> PageText:
+        c = self._cur()
+        lines = [f"- {p.role or p.tag} \"{p.label or p.name or p.text}\" [ref={r}]"
+                 for r, p in c.parts.items()]
+        return PageText(url=c.url, title=c.title, text="\n".join(lines)[:char_budget])
+
+    def element(self, ref: str) -> WebElement:
+        c = self._cur()
+        if check_ref(ref) not in c.parts:
+            raise AutomationError(f"There is no part {ref} on the page now. Call list_page_parts again.")
+        return c.parts[ref]
+
+    def focused(self) -> WebElement | None:
+        return None
+
+    def signals(self) -> PageSignals:
+        return self._cur().signals
+
+    def click(self, ref: str) -> PageText:
+        self.element(ref)
+        self.clicked.append(ref)
+        c = self._cur()
+        if ref in c.links:
+            return self._go(c.links[ref])
+        return PageText(url=c.url, title=c.title, text="")
+
+    def fill(self, ref: str, text: str) -> str:
+        el = self.element(ref)
+        if not el.editable:
+            raise AutomationError(f"{ref} is not a field that can be filled.")
+        self.values[ref] = text
+        return text
+
+    def choose(self, ref: str, option: str) -> str:
+        el = self.element(ref)
+        if option not in el.options:
+            raise AutomationError(f"Could not choose '{option}' in {ref}.")
+        self.values[ref] = option
+        return option
+
+    def press(self, key: str) -> PageText:
+        if key not in PAGE_KEYS:
+            raise AutomationError(f"Key '{key}' is not allowed.")
+        self.pressed.append(key)
+        c = self._cur()
+        return PageText(url=c.url, title=c.title, text="")
+
+    def scroll(self, direction: str) -> None:
+        self._cur()
+
+    def back(self) -> PageText:
+        if not self.history:
+            raise AutomationError("There is no previous page.")
+        self.current = self.history.pop()
+        return PageText(url=self.current.url, title=self.current.title, text="")
+
+    def tabs(self) -> list[TabInfo]:
+        if self.current is None:
+            return []
+        return [TabInfo(index=0, title=self.current.title, url=self.current.url, current=True)]
+
+    def switch_tab(self, index: int) -> PageText:
+        if index != 0 or self.current is None:
+            raise AutomationError(f"There is no tab {index}. Use list_tabs.")
+        return PageText(url=self.current.url, title=self.current.title, text="")
+
+    def set_download_dir(self, folder: Path | None) -> None:
+        self.download_dir = folder
 
     def close(self) -> None:
         self.current = None

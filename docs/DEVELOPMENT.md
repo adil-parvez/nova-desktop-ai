@@ -28,6 +28,8 @@ cd backend && uv run pytest -m windows tests/windows    # Windows only
 NOVA_TEST_OLLAMA=1 uv run pytest -m ollama -s           # needs Ollama + model
 ```
 
+Browser tests (`tests/integration/test_browser_real.py`) drive a real Chromium against a local test site (`tests/web_support`). They run when `uv run playwright install chromium` has been done or `NOVA_TEST_CHROMIUM` points at a Chrome binary; CI sets `NOVA_REQUIRE_BROWSER_TESTS=1` so they cannot be skipped silently. To try web tasks by hand, start the test site with `uv run python -m tests.web_support.server` (http://127.0.0.1:8765).
+
 ## Adding a tool
 
 1. Subclass `Tool` in `backend/nova/tools/builtin.py` with a Pydantic `Args`, a `summary`, `describe()`, `assess()` (risk) and `run()` that checks its own effect.

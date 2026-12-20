@@ -10,6 +10,13 @@ interface ModelsResp {
 
 const gb = (b: number | null) => (b ? `${(b / 1e9).toFixed(1)} GB` : '')
 
+const SEARCH_ENGINES = [
+  { name: 'DuckDuckGo (no account, simple results)', url: 'https://html.duckduckgo.com/html/?q={query}' },
+  { name: 'Bing', url: 'https://www.bing.com/search?q={query}' },
+  { name: 'Brave Search', url: 'https://search.brave.com/search?q={query}' },
+  { name: 'Google (may ask for a human check)', url: 'https://www.google.com/search?q={query}' }
+]
+
 export function Settings() {
   const { api, model, pull } = useNova()
   const [settings, setSettings] = useState<any>(null)
@@ -143,6 +150,21 @@ export function Settings() {
         <p className="text-sm text-zinc-500">Apps NOVA may open: {settings.allowed_apps.join(', ')}</p>
         <p className="text-sm text-zinc-500">Emergency stop: <kbd className="rounded bg-zinc-200 px-1.5 dark:bg-white/10">Ctrl</kbd>+<kbd className="rounded bg-zinc-200 px-1.5 dark:bg-white/10">Alt</kbd>+<kbd className="rounded bg-zinc-200 px-1.5 dark:bg-white/10">Esc</kbd></p>
       </section>
+
+      {settings.browser && (
+        <section className="card space-y-3">
+          <h2 className="text-lg font-medium">Web</h2>
+          <label className="block text-sm">Search engine for web searches
+            <select className="input mt-1" aria-label="Search engine" value={settings.browser.search_url}
+              onChange={(e) => save({ ...settings, browser: { ...settings.browser, search_url: e.target.value } })}>
+              {SEARCH_ENGINES.map((s) => <option key={s.url} value={s.url}>{s.name}</option>)}
+              {!SEARCH_ENGINES.some((s) => s.url === settings.browser.search_url) &&
+                <option value={settings.browser.search_url}>Custom</option>}
+            </select>
+          </label>
+          <p className="text-sm text-zinc-500">NOVA uses its own browser window with a separate profile. If a site needs you to sign in, NOVA stops and asks you to sign in there yourself. It never types passwords, codes or card details.</p>
+        </section>
+      )}
 
       <section className="card space-y-3">
         <h2 className="text-lg font-medium">Appearance and startup</h2>

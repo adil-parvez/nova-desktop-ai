@@ -6,7 +6,7 @@
 - The model cannot run code or shell commands. It can only call registered tools with validated arguments.
 - Every proposed action is risk-assessed before it runs: **SAFE** runs, **CONFIRM** waits for the user's approval, **DENY** never runs.
 
-## Controls in Phase 1
+## Controls
 
 | Control | Where |
 |---|---|
@@ -24,10 +24,13 @@
 | Only http/https URLs; browser uses a separate NOVA profile, never the user's passwords or cookies | `browser/controller.py` |
 | Limits: 25 actions, 10 minutes per task, same action blocked on its third repeat, 30 s per action, 3 failures in a row | `config.py` |
 | Stop: button, Ctrl+Alt+Esc global hotkey, tray menu; cancels model calls and pending approvals immediately and typing within 20 characters | engine, Electron |
+| Web pages (Phase 2): clicking a form's submit button, buttons or links named like submit, send, publish, post, buy, pay, order, checkout, sign in, sign up, register, subscribe, delete, confirm, transfer, donate, upload, share, book; any form button on a page with password, code or card fields; Enter inside a form; and downloads need approval. Downloads go only to the first approved folder, and only for that approved click | `tools/web.py` |
+| NOVA never types into password, one-time-code or card fields (by type, autocomplete, name, label or placeholder), never types text that is a valid card number, and never solves CAPTCHAs. Pages with such fields or a human check get a note telling the model to hand that step to the user (`need_user`) | `tools/web.py`, `browser/controller.py` |
+| Website sign-ins: the user signs in by hand in NOVA's own browser profile; NOVA never reads saved passwords | `browser/controller.py` |
 | Audit log of every proposed action, approval, result and setting change | `audit_log` table, `/api/audit` |
 
 ## Not yet covered
 
-- Detection of sensitive content on web pages (payments, sign-in forms) beyond button names: Phase 2 with browser form tools.
+- Web page checks rely on page structure and English words; a page that hides a payment step behind an unlabelled button would not be flagged before the click (the next page's card fields still are).
 - Approval keywords are English only.
 - Windows UIPI prevents controlling elevated windows; NOVA does not try to bypass this or request admin rights.

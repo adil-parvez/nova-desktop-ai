@@ -71,3 +71,30 @@ describe('TaskPanel', () => {
     expect(screen.queryByRole('button', { name: /stop/i })).toBeNull()
   })
 })
+
+describe('Settings', () => {
+  it('changes the search engine and saves it', async () => {
+    const { Settings } = await import('../src/renderer/src/components/Settings')
+    const settings = {
+      model: { reasoning_model: 'qwen3:4b', num_ctx: 8192 }, agent: { max_actions: 25, task_timeout_s: 600 },
+      browser: { search_url: 'https://html.duckduckgo.com/html/?q={query}', snapshot_char_budget: 3000 },
+      theme: 'system', start_with_windows: false, allowed_apps: ['notepad']
+    }
+    const puts: any[] = []
+    mockFetch((url, init) => {
+      if (url.endsWith('/api/settings') && init?.method === 'PUT') { const b = JSON.parse(init.body as string); puts.push(b); return b }
+      if (url.endsWith('/api/settings')) return settings
+      if (url.endsWith('/api/folders')) return { folders: [] }
+      if (url.endsWith('/api/models')) return { installed: [], selected: 'qwen3:4b', recommended: [] }
+      if (url.endsWith('/api/hardware')) return { cpu: 'Test CPU', notes: [] }
+      return {}
+    })
+    useNova.setState({ api: new NovaApi('http://127.0.0.1:1', 'tok'), model: ready as any, pull: null } as any)
+    render(<Settings />)
+    const select = await screen.findByLabelText('Search engine')
+    expect(select).toHaveValue('https://html.duckduckgo.com/html/?q={query}')
+    await userEvent.selectOptions(select, 'Bing')
+    await waitFor(() => expect(puts.at(-1)?.browser.search_url).toBe('https://www.bing.com/search?q={query}'))
+    expect(screen.getByText(/never types passwords/)).toBeInTheDocument()
+  })
+})

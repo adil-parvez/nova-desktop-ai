@@ -56,10 +56,19 @@ class ScreenSettings(BaseModel):
     keep_screenshots: int = Field(200, ge=0, le=10000)
 
 
+class BrowserSettings(BaseModel):
+    # {query} is replaced by the search words. DuckDuckGo needs no account and its
+    # HTML results page is short and simple for a small model to read.
+    search_url: str = Field("https://html.duckduckgo.com/html/?q={query}", min_length=10,
+                            max_length=500, pattern=r"^https?://.*\{query\}")
+    snapshot_char_budget: int = Field(3000, ge=500, le=20000)
+
+
 class AppSettings(BaseModel):
     model: ModelSettings = ModelSettings()
     agent: AgentSettings = AgentSettings()
     screen: ScreenSettings = ScreenSettings()
+    browser: BrowserSettings = BrowserSettings()
     theme: str = Field("system", pattern="^(system|dark|light)$")
     start_with_windows: bool = False
     # Apps the agent may launch. Keys are friendly names the model uses.

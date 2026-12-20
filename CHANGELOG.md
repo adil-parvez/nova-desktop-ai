@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (in progress): Phase 2, advanced computer use
+
+### Added
+- Package 1, acting on web pages: page parts with refs from Playwright's accessibility snapshot ("ai" mode), and tools to click, fill fields, choose options, press keys, scroll, go back, list and switch tabs, and search the web (DuckDuckGo by default, changeable in Settings). After a click NOVA gets the new page's parts at once, saving a model step. New tabs are followed.
+- Web safety: approval for submit, send, buy, pay, sign-in and similar buttons, Enter in forms, and downloads (approved folder only). NOVA never types passwords, one-time codes or card details, and hands sign-in, CAPTCHA and payment steps to the user.
+- A local test site for browser tests and manual checks; real-Chromium tests run in CI on Linux and against Google Chrome on Windows.
+
 ## 0.1.0 (2026-12-19): Phase 1 MVP, accepted
 
 ### Added
