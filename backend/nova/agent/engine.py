@@ -79,6 +79,41 @@ def _with_exact_text(instruction: str, summary: str, text: str) -> str:
     return f"{summary}\n\nThe text, exactly as NOVA read it:\n{shown}"
 
 
+_RIGHT_PATH = re.compile(r"Did you mean (.+?)\?|does not exist, so NOVA listed (.+?)\. ")
+
+
+def _strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in _strings(v)]
+    if isinstance(value, list):
+        return [x for v in value for x in _strings(v)]
+    return []
+
+
+def _correct_plan_paths(tracker: PlanTracker, args: dict, message: str) -> None:
+    """Put a corrected path into the rest of the plan. Seen with the real model: NOVA said
+    "Did you mean ...\\files\\Docs?", but the plan still showed the wrong folder and the
+    model followed the plan three times."""
+    m = _RIGHT_PATH.search(message or "")
+    if not m:
+        return
+    right = Path(m.group(1) or m.group(2))
+    for wrong in _strings(args):
+        w = Path(wrong)
+        if w.name.lower() != right.name.lower() or str(w) == str(right):
+            continue
+        # The wrong folder is also the start of later paths ("...\\Docs\\b.txt").
+        pairs = [(str(w), str(right)), (wrong, str(right))]
+        for i in range(tracker.current, len(tracker.steps)):
+            text = tracker.steps[i]
+            for old, new in pairs:
+                if old and old in text and new not in text:
+                    text = text.replace(old, new)
+            tracker.steps[i] = text
+
+
 def _with_sent_values(summary: str, sent: list[str]) -> str:
     """After a form was sent, the answer must match what really went (the real model once
     reported 'Topic: Support' for a form sent with 'Sales')."""
@@ -491,6 +526,7 @@ class AgentEngine:
                                f"{assessment.deny_reason}")
                 failures += 1
                 stuck, stuck_tool, stuck_reason = True, tool.name, assessment.deny_reason or ""
+                _correct_plan_paths(tracker, args.model_dump(), stuck_reason)
                 if repeat_block and tool.name in _READ_ONLY:
                     # The result is already there, so this planned step is done.
                     tracker.record_success(tool.name)
@@ -553,6 +589,7 @@ class AgentEngine:
                            f"{'OK' if result.ok else 'FAILED'}{check}: {result.message}")
             failures = 0 if result.ok else failures + 1
             last_ok = result.ok
+            _correct_plan_paths(tracker, args.model_dump(), result.message)
             if result.ok:
                 successful_actions += 1
                 if result.data.get("form_complete"):

@@ -40,6 +40,23 @@ def where_is(ctx: ToolContext, missing: Path) -> str:
 
     Seen with the real model: asked about D:\\...\\nova-test\\files, it looked for
     D:\\...\\nova-test\\Docs, dropping "files" from the path."""
+    hint = ""
+    match = best_match(ctx, missing)
+    if match is not None:
+        hint = f" Did you mean {match}?"
+    parent = missing.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if parent.is_dir() and any(is_inside(parent, r) for r in ctx.folders.approved):
+        names = sorted(e.name + ("\\" if e.is_dir() else "") for e in parent.iterdir())[:30]
+        hint += f" {parent} contains: {', '.join(names) or '(nothing)'}."
+    return hint
+
+
+def best_match(ctx: ToolContext, missing: Path, *, unique: bool = False) -> Path | None:
+    """The existing item inside an approved folder that a wrong path most likely meant.
+
+    With unique, only a match that clearly beats every other candidate."""
     want = [p.lower() for p in missing.parts[-2:]]
     best: list[tuple[int, int, Path]] = []
     seen = 0
@@ -59,17 +76,12 @@ def where_is(ctx: ToolContext, missing: Path) -> str:
                 best.append((score, named, cand))
             if seen > 5000:
                 break
-    hint = ""
-    if best:
-        best.sort(key=lambda t: (-t[0], -t[1], len(str(t[2]))))
-        hint = f" Did you mean {best[0][2]}?"
-    parent = missing.parent
-    while not parent.exists() and parent != parent.parent:
-        parent = parent.parent
-    if parent.is_dir() and any(is_inside(parent, r) for r in ctx.folders.approved):
-        names = sorted(e.name + ("\\" if e.is_dir() else "") for e in parent.iterdir())[:30]
-        hint += f" {parent} contains: {', '.join(names) or '(nothing)'}."
-    return hint
+    if not best:
+        return None
+    best.sort(key=lambda t: (-t[0], -t[1], len(str(t[2]))))
+    if unique and len(best) > 1 and best[1][:2] == best[0][:2]:
+        return None
+    return best[0][2]
 
 
 def _rejected(ctx: ToolContext, raws: list[str], e: PathRejected) -> str:
@@ -127,11 +139,25 @@ class ListFolder(Tool):
         except PathRejected as e:
             return _deny(self.describe(a), str(e))
         if not p.is_dir():
+            # Listing only reads, so when one folder clearly fits, list that one (the real
+            # model kept following its plan's wrong path and the task stopped).
+            match = self._instead(ctx, p)
+            if match is not None:
+                return Assessment(risk=Risk.SAFE, description=f"List the folder {match}")
             return _deny(self.describe(a), f"{p} is not a folder." + where_is(ctx, p))
         return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
+    @staticmethod
+    def _instead(ctx, p: Path) -> Path | None:
+        m = best_match(ctx, p, unique=True)
+        return m if m is not None and m.is_dir() else None
+
     async def run(self, a, ctx):
         p = ctx.folders.check(a.path)
+        note = ""
+        if not p.is_dir() and (m := self._instead(ctx, p)) is not None:
+            note = f"Note: {p} does not exist, so NOVA listed {m}. Use this path from now on. "
+            p = m
         entries = sorted(p.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
         lines = []
         for e in entries[:200]:
@@ -142,8 +168,8 @@ class ListFolder(Tool):
                 when = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
                 lines.append(f"{e.name}  ({st.st_size} bytes, changed {when})")
         more = f"\n... and {len(entries) - 200} more" if len(entries) > 200 else ""
-        return ToolResult(ok=True, message=f"{p} contains {len(entries)} items:\n"
-                          + ("\n".join(lines) or "(empty)") + more)
+        return ToolResult(ok=True, message=f"{note}{p} contains {len(entries)} items:\n"
+                          + ("\n".join(lines) or "(empty)") + more, data={"path": str(p)})
 
 
 class CreateFolder(Tool):

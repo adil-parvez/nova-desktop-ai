@@ -118,8 +118,19 @@ async def test_done_is_refused_until_the_form_is_really_sent(make_services):
 
 async def test_repeating_a_blocked_action_repeats_its_hint(make_services, approved):
     svc, _, _ = make_services([
-        plan("List"), act("list_folder", path=str(approved / "Docs")),
+        {"goal": "x", "clarification": "", "steps": [
+            {"do": f"Delete {approved / 'Docs' / 'b.txt'}", "tool": "delete_files"},
+            {"do": f"List {approved / 'Docs'}", "tool": "list_folder"}]},
+        act("delete_files", paths=[str(approved / "Docs" / "b.txt")]),
+        act("delete_files", paths=[str(approved / "Docs" / "b.txt")]),
         act("list_folder", path=str(approved / "Docs")), finish("x", status="failed")])
     (approved / "files" / "Docs").mkdir(parents=True)
-    t = await run_to_end(svc, f"List {approved / 'files' / 'Docs'}")
-    assert all("Did you mean" in s.result for s in t.steps)
+    (approved / "files" / "Docs" / "b.txt").write_text("B")
+    t = await run_to_end(svc, f"In {approved / 'files'} delete Docs\\b.txt")
+    assert [s.status for s in t.steps] == ["blocked", "blocked", "done"]
+    assert all("Did you mean" in s.result for s in t.steps[:2])
+    # Listing the wrong folder lists the one clearly meant, and says so.
+    assert "does not exist, so NOVA listed" in t.steps[2].result
+    # The plan now shows the right paths.
+    last_prompt = svc.models.provider.calls[-1]["messages"][-1].content
+    assert str(approved / "files" / "Docs" / "b.txt") in last_prompt
