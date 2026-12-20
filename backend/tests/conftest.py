@@ -1,10 +1,18 @@
+# ruff: noqa: E402  (the trash folder must be set before send2trash is imported)
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+
+# On Linux, send2trash reads XDG_DATA_HOME once, when first imported, so every test that
+# deletes files shares one trash folder, outside the user's real home.
+TRASH_HOME = Path(tempfile.mkdtemp(prefix="nova-test-xdg-"))
+os.environ["XDG_DATA_HOME"] = str(TRASH_HOME)
 
 from nova.ai.base import (
     AIError,

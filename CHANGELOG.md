@@ -22,6 +22,12 @@
 - The model is told to give asked-for text in full and word for word.
 - The search engine chosen in Settings now takes effect (the browser section was not applied when saving).
 
+### Changed after the round 1 re-test
+- NOVA now guides the small model through its plan: each task gets only the tools it needs (file tasks get only the file tools and no screen view; web-only tasks get no desktop tools), each planned step names its tool, the model is told which step is next, and after a blocked, failed or repeated action it may only use the next planned step's tool or finish. Reading the same thing twice in a row is blocked at once, and the latest search results and page or window text are kept in full for the answer.
+- Windows are found by app name as well as title, and the screen view shows app names ("'ocr.png' (Photos)").
+- New model checks: the PC tasks as scenarios on a simulated screen and browser, run with a scripted model in every test run and with the real model on demand (`python -m tests.eval.run_scenarios`).
+- The Windows Stop-while-typing test was updated for the new typing path and now always empties its Notepad document.
+
 ## 0.1.0 (2026-12-19): Phase 1 MVP, accepted
 
 ### Added

@@ -111,18 +111,25 @@ class ToolRegistry:
                 f"{'.'.join(str(p) for p in err['loc']) or 'args'}: {err['msg']}" for err in e.errors())
             raise ValueError(f"Invalid arguments for {name}: {problems}") from e
 
-    def prompt_listing(self) -> str:
+    def _subset(self, names: list[str] | None) -> list[Tool]:
+        if names is None:
+            return list(self._tools.values())
+        return [t for n, t in self._tools.items() if n in names]
+
+    def prompt_listing(self, names: list[str] | None = None) -> str:
         lines = []
-        for t in self._tools.values():
+        for t in self._subset(names):
             props = t.Args.model_json_schema().get("properties", {})
             sig = ", ".join(f"{k}: {v.get('type', 'any')}" for k, v in props.items())
             lines.append(f"- {t.name}({sig}): {t.summary}")
         return "\n".join(lines)
 
-    def action_schema(self) -> dict:
-        """JSON Schema for one agent action, used to constrain the model's output."""
+    def action_schema(self, names: list[str] | None = None) -> dict:
+        """JSON Schema for one agent action, used to constrain the model's output.
+
+        With names, only those tools can be chosen (a shorter menu for the small model)."""
         variants = []
-        for t in self._tools.values():
+        for t in self._subset(names):
             s = t.Args.model_json_schema()
             s.pop("title", None)
             for p in s.get("properties", {}).values():

@@ -10,11 +10,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nova.agent.focus import INFO_TOOLS, PlanTracker, task_kinds, tools_for
 from nova.agent.prompts import (
     ACTOR_SYSTEM,
-    PLAN_SCHEMA,
     PLANNER_SYSTEM,
     actor_user_message,
+    plan_schema,
 )
 from nova.ai.base import AIError, ChatMessage, ModelMissing, ProviderUnavailable
 from nova.ai.manager import ModelManager
@@ -44,6 +45,18 @@ class RunningTask:
 
     def hide(self, value):
         return redact_obj(value, self.secrets)
+
+
+# Read-only tools: running one again right away gives the same result.
+_READ_ONLY = INFO_TOOLS | {"list_page_parts", "list_controls", "list_windows", "list_tabs"}
+
+
+def _window_label(w) -> str:
+    """'ocr.png' (Photos): the app name helps when a title doesn't name the app."""
+    from nova.computer.apps import app_name
+
+    app = app_name(w.process)
+    return f"'{w.title}'" + (f" ({app})" if app and app.lower() not in w.title.lower() else "")
 
 
 class TaskStop(Exception):
@@ -177,18 +190,27 @@ class AgentEngine:
             raise ValueError("Reply must be a JSON object.")
         return data
 
-    async def _plan(self, rt: RunningTask) -> dict:
+    async def _plan(self, rt: RunningTask, tools: list[str]) -> dict:
         folders = self.db.list_folders()
-        sys = PLANNER_SYSTEM.format(tools=self.registry.prompt_listing(),
+        sys = PLANNER_SYSTEM.format(tools=self.registry.prompt_listing(tools),
                                     folders=", ".join(folders) or "(none)")
         messages = [ChatMessage(role="system", content=sys),
                     ChatMessage(role="user", content=rt.instruction)]
         last_err = ""
         for _ in range(self.settings.agent.max_invalid_model_replies):
             try:
-                data = await self._chat(messages, PLAN_SCHEMA, plan=True)
-                steps = [str(s).strip() for s in data.get("steps", []) if str(s).strip()][:12]
-                return {"goal": str(data.get("goal", rt.instruction)), "steps": steps,
+                data = await self._chat(messages, plan_schema(tools), plan=True)
+                steps, step_tools = [], []
+                for item in data.get("steps", []):
+                    if isinstance(item, dict):
+                        text, name = str(item.get("do", "")).strip(), str(item.get("tool", ""))
+                    else:
+                        text, name = str(item).strip(), ""
+                    if text:
+                        steps.append(text)
+                        step_tools.append(name if name in tools else "")
+                return {"goal": str(data.get("goal", rt.instruction)), "steps": steps[:12],
+                        "tools": step_tools[:12],
                         "clarification": str(data.get("clarification", "") or "").strip()}
             except ValueError as e:
                 last_err = str(e)
@@ -196,15 +218,19 @@ class AgentEngine:
                                                                  "with the JSON object."))
         raise TaskStop("error", f"The AI model could not produce a valid plan ({last_err}).")
 
-    async def _observe(self, ctx: ToolContext) -> str:
+    async def _observe(self, ctx: ToolContext, kinds: set[str]) -> str:
+        if "desktop" not in kinds and "web" not in kinds:
+            # File tasks do not need the screen; showing it made the model go to the window
+            # in front (Chrome) instead of using the file tools.
+            return "(The screen is not needed for this task. Use the tools listed.)"
         budget = self.settings.agent.observation_char_budget
         lines: list[str] = []
         try:
             fg = await ctx.auto(self.computer.apps.foreground, timeout_s=10)
             wins = await ctx.auto(self.computer.apps.list_windows, timeout_s=10)
-            lines.append(f"Window in front: '{fg.title}'" if fg else "Window in front: (none)")
-            others = [w.title for w in wins if not fg or w.handle != fg.handle][:10]
-            lines.append("Other open windows: " + ("; ".join(f"'{t}'" for t in others) or "(none)"))
+            lines.append(f"Window in front: {_window_label(fg)}" if fg else "Window in front: (none)")
+            others = [_window_label(w) for w in wins if not fg or w.handle != fg.handle][:10]
+            lines.append("Other open windows: " + ("; ".join(others) or "(none)"))
             if fg:
                 try:
                     txt = await ctx.auto(self.computer.reader.window_text, fg.handle,
@@ -252,14 +278,15 @@ class AgentEngine:
                    self.settings.browser.snapshot_char_budget) + 600
         return [h if len(h) <= 400 else h[:400] + " ..." for h in recent[:-1]] + [recent[-1][:full]]
 
-    async def _next_action(self, rt, plan, history, observation, note):
+    async def _next_action(self, rt, tracker: PlanTracker, history, observation, note,
+                           tools: list[str], info: list[str]):
         folders = self.db.list_folders()
-        sys = ACTOR_SYSTEM.format(tools=self.registry.prompt_listing())
-        user = actor_user_message(rt.instruction, plan["steps"],
-                                  rt.hide(self._recent_history(history)),
+        sys = ACTOR_SYSTEM.format(tools=self.registry.prompt_listing(tools))
+        user = actor_user_message(rt.instruction, tracker.render(), tracker.next_step_text(),
+                                  rt.hide(self._recent_history(history)), rt.hide(info),
                                   observation, folders, note)
         messages = [ChatMessage(role="system", content=sys), ChatMessage(role="user", content=user)]
-        schema = self.registry.action_schema()
+        schema = self.registry.action_schema(tools)
         last_err = ""
         for _ in range(self.settings.agent.max_invalid_model_replies):
             try:
@@ -299,7 +326,9 @@ class AgentEngine:
         await self._status(rt, "planning")
         await self.models.ensure_ready()
         await self.models.prepare_exclusive(self.settings.model.reasoning_model)
-        plan = await self._plan(rt)
+        kinds = task_kinds(rt.instruction)
+        focus = tools_for(kinds, self.registry.names())
+        plan = await self._plan(rt, focus)
         self.db.update_task(rt.id, plan=plan)
         await self.bus.publish("task.plan", {"task_id": rt.id, **plan})
         if not plan["steps"] and plan["clarification"]:
@@ -312,12 +341,28 @@ class AgentEngine:
         last_signature, repeats = None, 0
         successful_actions, early_finishes = 0, 0
         note = None
+        tracker = PlanTracker(plan["steps"], plan.get("tools", []))
+        info: list[str] = []      # latest useful results, kept in full for the answer
+        stuck = False             # last action was blocked, denied or a pointless repeat
         for index in range(1, ag.max_actions + 1):
             if rt.cancel.is_set():
                 raise Cancelled()
-            observation = await self._observe(ctx)
-            tool, args, thought, expect = await self._next_action(rt, plan, history, observation, note)
+            observation = await self._observe(ctx, kinds)
+            menu = focus
+            if stuck:
+                # Help a stuck model: only the planned step's tool (or the next one), or finish.
+                narrowed = [t for t in tracker.upcoming_tools() if t in focus and t != "finish"]
+                if "desktop" in kinds and "launch_app" not in narrowed and not tracker.finished:
+                    narrowed.append("launch_app")
+                menu = [t for t in focus if t in narrowed or t == "finish"]
+                if tracker.finished:
+                    menu = ["finish"]
+                note = (note + " " if note else "") + (
+                    "Your last action did not help. " + tracker.next_step_text())
+            tool, args, thought, expect = await self._next_action(rt, tracker, history,
+                                                                  observation, note, menu, info)
             note = None
+            stuck = False
             if isinstance(tool, Finish):
                 missing = self._missing_requirements(rt, ctx, successful_actions)
                 if args.status == "done" and missing:
@@ -336,7 +381,9 @@ class AgentEngine:
             signature = (tool.name, args.model_dump_json())
             repeats = repeats + 1 if signature == last_signature else 0
             last_signature = signature
-            repeat_block = repeats >= 2
+            # Reading the same thing again right away gives the same answer, so the second
+            # time is already blocked for read-only tools; others are blocked the third time.
+            repeat_block = repeats >= (1 if tool.name in _READ_ONLY else 2)
 
             try:
                 assessment = await tool.assess(args, ctx)
@@ -351,8 +398,10 @@ class AgentEngine:
                 from nova.tools.base import Assessment
                 assessment = Assessment(
                     risk=Risk.DENY, description=assessment.description,
-                    deny_reason="This exact action was already done twice. Use the earlier "
-                                "result, choose a different action, or finish.")
+                    deny_reason=("This was just done and its result is above. Use that result: "
+                                 "do the next step or finish." if tool.name in _READ_ONLY else
+                                 "This exact action was already done twice. Use the earlier "
+                                 "result, choose a different action, or finish."))
             step_id = self.db.add_step(rt.id, index, tool.name, rt.hide(args.model_dump()),
                                        rt.hide(thought))
             step_evt = {"task_id": rt.id, "step_id": step_id, "index": index, "tool": tool.name,
@@ -367,6 +416,7 @@ class AgentEngine:
                 history.append(f"#{index} {tool.name} {args.model_dump_json()} -> BLOCKED: "
                                f"{assessment.deny_reason}")
                 failures += 1
+                stuck = True
                 if failures >= ag.max_consecutive_failures:
                     raise TaskStop("failed", f"Stopped after {failures} failed or blocked actions. "
                                              f"Last: {msg}")
@@ -427,6 +477,12 @@ class AgentEngine:
             failures = 0 if result.ok else failures + 1
             if result.ok:
                 successful_actions += 1
+                if result.verified is not False:
+                    tracker.record_success(tool.name)
+                if tool.name in INFO_TOOLS:
+                    info = (info + [f"From {tool.name}:\n{result.message}"])[-2:]
+            else:
+                stuck = True
             if failures >= ag.max_consecutive_failures:
                 raise TaskStop("failed", f"Stopped after {failures} failed actions in a row. "
                                          f"Last error: {result.message}")

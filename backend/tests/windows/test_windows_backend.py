@@ -181,13 +181,19 @@ def test_stop_interrupts_typing(wc):
     w = _launch(wc, "notepad")
     cancel = threading.Event()
     t = threading.Timer(0.3, cancel.set)
-    t.start()
     from nova.computer.base import Cancelled
 
-    # A non-empty document takes the letter-by-letter path, which Stop must interrupt.
-    wc.type_text("start ", threading.Event())
-    with pytest.raises(Cancelled):
-        wc.type_text("x" * 2000, cancel)
-    assert wc.window_text(w.handle, 5000).count("x") < 2000
-    wc.press_keys(["ctrl", "a"])
-    wc.press_keys(["backspace"])
+    # Text added at the end goes in all at once now, so put the caret at the start of a
+    # non-empty document: that takes the letter-by-letter path, which Stop must interrupt.
+    try:
+        wc.type_text("start", threading.Event())
+        wc.press_keys(["ctrl", "home"])
+        t.start()
+        with pytest.raises(Cancelled):
+            wc.type_text("x" * 2000, cancel)
+        assert wc.window_text(w.handle, 5000).count("x") < 2000
+    finally:
+        t.cancel()
+        # Empty the document so Windows 11 Notepad does not keep it as a remembered tab.
+        wc.press_keys(["ctrl", "a"])
+        wc.press_keys(["backspace"])

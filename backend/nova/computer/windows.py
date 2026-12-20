@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from nova.computer.apps import APPS, clean_title, is_blank_document
+from nova.computer.apps import APPS, is_blank_document, window_matches
 from nova.computer.base import (
     AutomationError,
     Cancelled,
@@ -419,11 +419,10 @@ class WindowsComputer:
         return self._info(w, self._fg_handle())
 
     def focus(self, title_contains: str) -> WindowInfo:
-        needle = title_contains.lower()
         for w in self.list_windows():
-            if needle in clean_title(w.title).lower():
+            if window_matches(w.title, w.process, title_contains):
                 return self.focus_handle(w.handle)
-        raise AutomationError(f"No open window title contains '{title_contains}'.")
+        raise AutomationError(f"No open window title or app name contains '{title_contains}'.")
 
     def close(self, handle: int) -> None:
         self._wrapper(handle).close()

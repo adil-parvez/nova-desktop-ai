@@ -13,7 +13,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nova.computer.apps import APPS
+from nova.computer.apps import APPS, window_matches
 from nova.computer.base import (
     AutomationError,
     Cancelled,
@@ -105,10 +105,10 @@ class FakeComputer:
     def focus(self, title_contains: str) -> WindowInfo:
         with self.lock:
             for w in reversed(self.windows):
-                if title_contains.lower() in w.title.lower():
+                if window_matches(w.title, f"{w.app}.exe", title_contains):
                     self.focused = w.handle
                     return self._info(w)
-            raise AutomationError(f"No open window title contains '{title_contains}'.")
+            raise AutomationError(f"No open window title or app name contains '{title_contains}'.")
 
     def close(self, handle: int) -> None:
         with self.lock:

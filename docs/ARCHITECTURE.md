@@ -16,6 +16,8 @@
 | `ai/manager.py` | Readiness, missing-model detection, unloads other models before a task |
 | `agent/engine.py` | The agent loop |
 | `agent/prompts.py` | Planner and actor prompts, kept short for a 4B model |
+| `agent/focus.py` | Tool groups per task (files, web, desktop) and the plan tracker that tells the model which planned step is next |
+| `security/redact.py` | Hides passwords, codes and card numbers from instructions and everything stored or shown |
 | `tools/base.py` | Tool, risk levels, registry, JSON schema for one action |
 | `tools/builtin.py` | The 16 core tools (apps, keyboard, mouse, windows, files, open/read page) |
 | `tools/files.py` | Phase 2 file tools inside approved folders: list, create folder, copy, move, rename, delete to Recycle Bin |
@@ -35,15 +37,22 @@
 ```
 instruction
   -> readiness check (Ollama running? model installed?) -> unload other models
-  -> PLAN (JSON: goal, steps[], clarification)      -- clarification only => needs_user
+  -> choose tool groups from the instruction (files / web / desktop); only those tools
+     are listed to the model and allowed by the JSON schema
+  -> PLAN (JSON: goal, steps[{do, tool}], clarification)  -- clarification only => needs_user
   -> repeat up to max_actions:
-       observe (front window, open windows, front window text)
+       observe (front window with app name, open windows, front window text;
+                skipped for file-only tasks)
+       prompt: plan with [done]/[NOW] marks, "NEXT: do step N (use tool)", recent actions,
+               the latest useful results in full (search results, page or window text)
+       if the last action was blocked, failed or a pointless repeat: the menu shrinks to
+               the current and next planned step's tools (plus launch_app) and finish
        model returns ONE action (JSON schema: thought, action{tool,args}, expect)
        validate (registry + Pydantic)                -- invalid => feedback + retry (max 3)
        assess risk: SAFE | CONFIRM | DENY            -- DENY => blocked, told to model
        CONFIRM => approval card, wait                -- denied => told to model
        execute on automation thread (timeout)
-       tool checks its own effect (verified true/false)
+       tool checks its own effect (verified true/false); a success marks its plan step done
        screenshot, store step, publish events
        3 failures in a row => stop
        finish tool => report

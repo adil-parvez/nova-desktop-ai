@@ -304,10 +304,22 @@ async def test_users_open_chrome_is_never_adopted(make_services):
 
 
 async def test_repeated_identical_action_is_blocked(make_services):
-    svc, _, _ = make_services([plan("x")] + [act("list_windows")] * 3 + [finish()])
+    svc, _, _ = make_services([plan("x")] + [act("scroll", clicks=-3)] * 3 + [finish()])
     t = await run_to_end(svc, "x")
     assert [s.status for s in t.steps] == ["done", "done", "blocked"]
     assert "already done twice" in t.steps[2].result
+
+
+async def test_reading_the_same_thing_again_is_blocked_at_once(make_services):
+    """Regression: on the PC the model re-read a results page instead of answering."""
+    svc, _, prov = make_services([plan("x"), act("list_windows"), act("list_windows"),
+                                  finish()])
+    t = await run_to_end(svc, "x")
+    assert [s.status for s in t.steps] == ["done", "blocked"]
+    assert "just done" in t.steps[1].result
+    # After being stuck, the model may only finish (the plan has no tools left).
+    last = prov.calls[-1]["schema"]["properties"]["action"]["anyOf"]
+    assert [v["properties"]["tool"]["const"] for v in last] == ["finish"]
 
 
 async def test_unrequested_save_is_refused_without_asking(make_services, approved):

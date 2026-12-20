@@ -1,0 +1,128 @@
+"""Which tools a task needs, and following the plan one step at a time.
+
+A 4B model on CPU chooses better from a short menu. On a real PC (Phase 2 round 1 re-test)
+it had the right plan but picked the wrong next action: File Explorer for a file task, more
+page reading instead of opening Notepad, reading the page again instead of answering. So:
+
+* each task gets only the tool groups it needs (files, web, desktop);
+* the plan names a tool for each step, and the model is told which step is next;
+* after a blocked or repeated action the next reply may only use the current or next
+  planned step's tool, or finish.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+FILE_TOOLS = ["list_folder", "create_folder", "copy_files", "move_files", "rename_file",
+              "delete_files"]
+WEB_TOOLS = ["open_web_page", "read_web_page", "search_web", "list_page_parts", "click_web",
+             "fill_web_field", "choose_web_option", "press_web_key", "scroll_web", "go_back",
+             "list_tabs", "switch_tab"]
+DESKTOP_TOOLS = ["launch_app", "list_windows", "focus_window", "close_window", "type_text",
+                 "press_keys", "list_controls", "click_control", "set_control", "click_at",
+                 "scroll", "read_window", "take_screenshot", "save_file"]
+# Results worth keeping in full for the answer or a later step.
+INFO_TOOLS = {"search_web", "read_web_page", "read_window", "list_folder"}
+
+_URL = re.compile(r"(https?://|www\.)\S+|\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|dev|app|"
+                  r"edu|gov|co|uk|bd|info|test)\b", re.I)
+_WEB_WORDS = re.compile(r"\b(web|website|site|web ?page|page|search|google|bing|duckduckgo|"
+                        r"online|internet|browser|link|url|download)\b", re.I)
+_FILE_VERBS = re.compile(r"\b(rename|move|copy|delete|remove|create (a |the )?(new )?folder|"
+                         r"make (a |the )?(new )?folder|list (the )?(files|folder)|"
+                         r"organi[sz]e|trash|recycle)\b", re.I)
+_FILE_NOUNS = re.compile(r"\b(files?|folders?|director(y|ies))\b|[a-z]:\\|\.(txt|pdf|docx?|"
+                         r"xlsx?|csv|png|jpe?g|zip)\b", re.I)
+_DESKTOP_WORDS = re.compile(r"\b(window|notepad|calculator|calc|app|application|type|write|"
+                            r"screen|screenshot|click|photos?|picture|image|paint|word|excel|"
+                            r"explorer|document|save|program|menu|button)\b", re.I)
+
+
+def task_kinds(instruction: str) -> set[str]:
+    """The tool groups a request needs: any of 'files', 'web', 'desktop'."""
+    text = instruction or ""
+    kinds: set[str] = set()
+    if _URL.search(text) or _WEB_WORDS.search(text):
+        kinds.add("web")
+    if _FILE_VERBS.search(text) and _FILE_NOUNS.search(text):
+        kinds.add("files")
+    if _DESKTOP_WORDS.search(text) or not kinds:
+        kinds.add("desktop")
+    return kinds
+
+
+def tools_for(kinds: set[str], available: list[str]) -> list[str]:
+    wanted = set()
+    if "files" in kinds:
+        wanted.update(FILE_TOOLS)
+    if "web" in kinds:
+        wanted.update(WEB_TOOLS)
+    if "desktop" in kinds:
+        wanted.update(DESKTOP_TOOLS)
+    wanted.add("finish")
+    return [n for n in available if n in wanted]
+
+
+@dataclass
+class PlanTracker:
+    """Which planned step is next. A step is done when its tool succeeds."""
+
+    steps: list[str]
+    tools: list[str]
+    current: int = 0
+    done: list[bool] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.tools = (self.tools + [""] * len(self.steps))[:len(self.steps)]
+        self.done = [False] * len(self.steps)
+        self._skip_finished()
+
+    def _skip_finished(self) -> None:
+        while self.current < len(self.steps) and self.done[self.current]:
+            self.current += 1
+
+    def record_success(self, tool: str) -> None:
+        for i in range(self.current, len(self.steps)):
+            if self.tools[i] == tool:
+                for j in range(self.current, i + 1):
+                    self.done[j] = True
+                self.current = i + 1
+                break
+        else:
+            # A step without a named tool is done by any successful action.
+            if self.current < len(self.steps) and not self.tools[self.current]:
+                self.done[self.current] = True
+                self.current += 1
+        self._skip_finished()
+
+    @property
+    def finished(self) -> bool:
+        return self.current >= len(self.steps) or self.tools[self.current] == "finish"
+
+    def now(self) -> tuple[str, str] | None:
+        if self.current >= len(self.steps):
+            return None
+        return self.steps[self.current], self.tools[self.current]
+
+    def upcoming_tools(self, count: int = 2) -> list[str]:
+        return [t for t in self.tools[self.current:self.current + count] if t]
+
+    def render(self) -> str:
+        if not self.steps:
+            return "(no plan)"
+        lines = []
+        for i, step in enumerate(self.steps):
+            mark = "[done]" if self.done[i] else ("[NOW]" if i == self.current else "      ")
+            tool = f" (tool: {self.tools[i]})" if self.tools[i] else ""
+            lines.append(f"{mark} {i + 1}. {step}{tool}")
+        return "\n".join(lines)
+
+    def next_step_text(self) -> str:
+        now = self.now()
+        if now is None or self.finished:
+            return ("All planned steps are done. If the task is complete, call finish now and "
+                    "put the answer or result in the summary.")
+        step, tool = now
+        return f"Do step {self.current + 1} now: {step}" + (f" (use {tool})." if tool else ".")

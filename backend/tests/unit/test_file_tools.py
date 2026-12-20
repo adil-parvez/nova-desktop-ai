@@ -1,6 +1,8 @@
 """Phase 2 package 4: file tools inside approved folders."""
 
 import sys
+import uuid
+from pathlib import Path
 
 import pytest
 
@@ -11,13 +13,13 @@ from nova.config import AppSettings
 from nova.security.paths import FolderGuard
 from nova.tools.base import Risk, ToolContext
 from nova.tools.builtin import default_registry
+from tests.conftest import TRASH_HOME
 
 reg = default_registry()
 
 
 @pytest.fixture
-def ctx(approved, tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))  # Linux trash goes here
+def ctx(approved, tmp_path):
     computer, _ = fake_backend()
     return ToolContext(task_id="t", computer=computer, automation=ThreadRunner("t"),
                        browser=FakeBrowser(), browser_runner=ThreadRunner("b"),
@@ -121,12 +123,14 @@ async def test_rename(ctx, approved):
 
 
 async def test_delete_always_asks_and_uses_the_recycle_bin(ctx, approved, tmp_path):
-    p = _files(approved, "old.txt")
+    name = f"old-{uuid.uuid4().hex[:8]}.txt"
+    p = _files(approved, name)
     r = await risk(ctx, "delete_files", paths=p)
-    assert r.risk == Risk.CONFIRM and "Recycle Bin" in r.description and "old.txt" in r.description
+    assert r.risk == Risk.CONFIRM and "Recycle Bin" in r.description and name in r.description
     r = await run(ctx, "delete_files", paths=p)
-    assert r.ok and not (approved / "old.txt").exists()
+    assert r.ok and not (approved / name).exists()
     if sys.platform.startswith("linux"):
-        trashed = list((tmp_path / "xdg").rglob("old.txt"))
+        trashed = (list(TRASH_HOME.rglob(name))  # or a per-drive trash folder
+                   + list(Path(approved.anchor).glob(f".Trash-*/files/{name}")))
         assert trashed, "the file should be in the trash, not gone"
     assert (await risk(ctx, "delete_files", paths=p)).risk == Risk.DENY  # already gone

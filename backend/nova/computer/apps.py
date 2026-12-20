@@ -33,6 +33,34 @@ def clean_title(title: str) -> str:
     return title.replace("\u200b", "").replace("\u200e", "")
 
 
+_APP_NAMES = {"notepad": "Notepad", "calculatorapp": "Calculator", "calculator": "Calculator",
+              "chrome": "Chrome", "msedge": "Edge", "explorer": "File Explorer",
+              "photos": "Photos", "microsoft.photos": "Photos", "winword": "Word",
+              "excel": "Excel", "powerpnt": "PowerPoint", "mspaint": "Paint",
+              "applicationframehost": ""}
+
+
+def app_name(process: str) -> str:
+    """A friendly app name from a process name: 'Photos.exe' -> 'Photos'."""
+    base = (process or "").lower().removesuffix(".exe")
+    if base in _APP_NAMES:
+        return _APP_NAMES[base]
+    return base.removeprefix("microsoft.").replace("_", " ").title() if base else ""
+
+
+def window_matches(title: str, process: str, needle: str) -> bool:
+    """A window matches by part of its title or by its app's name.
+
+    Found on a real PC: Windows 11 Photos titles a picture window just "ocr.png", so asking
+    for the "Photos" window found nothing.
+    """
+    n = needle.strip().lower()
+    if not n:
+        return False
+    return (n in clean_title(title).lower() or n in app_name(process).lower()
+            or n in (process or "").lower().removesuffix(".exe"))
+
+
 APPS: dict[str, AppSpec] = {
     a.key: a
     for a in [

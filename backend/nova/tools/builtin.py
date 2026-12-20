@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from nova.computer.apps import APPS, find_app
+from nova.computer.apps import APPS, find_app, window_matches
 from nova.computer.base import AutomationError, is_file_dialog
 from nova.security.paths import PathRejected
 from nova.tools.base import Assessment, Risk, Tool, ToolContext, ToolRegistry, ToolResult
@@ -203,9 +203,8 @@ class CloseWindow(Tool):
         return f"Close the window '{a.title_contains}'. Unsaved work in it may be lost."
 
     async def assess(self, a, ctx):
-        needle = a.title_contains.lower()
         matches = [w for w in await ctx.auto(ctx.computer.apps.list_windows)
-                   if needle in w.title.lower()]
+                   if window_matches(w.title, w.process, a.title_contains)]
         if not matches:
             return _deny(self.describe(a), f"No open window title contains '{a.title_contains}'.")
         target = matches[-1]

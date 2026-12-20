@@ -1,0 +1,32 @@
+"""The PC task scenarios with an ideal scripted model: the scenarios and checks are right,
+and NOVA's plumbing (tool menus, plan tracking, windows by app name) carries them out."""
+
+import pytest
+
+from nova.computer.fake import fake_backend
+from nova.services.container import build_services
+from tests.conftest import ScriptedProvider
+from tests.e2e.test_agent_e2e import run_to_end
+from tests.eval.scenarios import SCENARIOS, prepare
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=[s.name for s in SCENARIOS])
+async def test_scenario_with_ideal_model(scenario, tmp_path):
+    root = tmp_path / "files"
+    root.mkdir()
+    computer, fc = fake_backend()
+    browser = prepare(scenario, root, fc)
+    prov = ScriptedProvider(scenario.ideal(root))
+    svc = build_services(tmp_path / "data", computer=computer, browser=browser, provider=prov,
+                         db_path=":memory:")
+    svc.db.add_folder(str(root.resolve()))
+    svc.settings.agent.action_timeout_s = 5
+    t = await run_to_end(svc, scenario.instruction.format(root=root), approve=True)
+    assert scenario.check(t, fc, browser, root) == "", [(s.tool, s.status, s.result) for s in t.steps]
+    # Every model call offered only the task's tools.
+    first_menu = {v["properties"]["tool"]["const"]
+                  for v in prov.calls[1]["schema"]["properties"]["action"]["anyOf"]}
+    if scenario.files:
+        assert "launch_app" not in first_menu and "move_files" in first_menu
+    if scenario.name.startswith("1 "):
+        assert "type_text" not in first_menu

@@ -4,6 +4,15 @@
 
 See [DEVELOPMENT.md](DEVELOPMENT.md#checks). Markers: `windows` (real Windows desktop), `ollama` (real model).
 
+**Model checks without taking over the screen.** `tests/eval/scenarios.py` holds the PC
+tasks (search, form, copy to Notepad, folders and files, OCR) on a simulated screen and
+browser with real files in a temporary folder. `tests/e2e/test_scenarios.py` runs them with an
+ideal scripted model in every test run. With Ollama running, this runs them with the real
+model and prints what it chose:
+
+    cd backend
+    uv run python -m tests.eval.run_scenarios --repeat 2 --out scenario-results.json
+
 ## Phase 2 test report (in progress)
 
 ### PC round 1 (commit af72d55), 2026-12-20, through NOVA's own window
@@ -19,6 +28,8 @@ See [DEVELOPMENT.md](DEVELOPMENT.md#checks). Markers: `windows` (real Windows de
 | 7. Create a folder, move files | Fail | The model used File Explorer. Explorer now opens only when asked; the file tools are used. |
 | 8. Rename and delete | Fail | Same as 7. |
 | 9. Read a window by OCR | Partly right | OCR read everything; the answer left text out. The model is told to give asked-for text in full. |
+
+Re-test of tasks 1, 3, 6, 7, 8, 9 (commit 0975049): only task 3 passed. The fixes worked (saving 3 of 3, Send button seen, no cut-off replies, "Allow" works), but the model kept choosing the wrong next step although its plans were mostly right: re-reading the results instead of answering (1), re-reading instead of opening Notepad (6), File Explorer three times (7, 8), looking for "Photos" in the title of a window called "ocr.png" (9). Changed in response: per-task tool menus, plans with a tool per step and a "NEXT" step, a narrower menu after a blocked or repeated action, the latest results kept in full, windows found by app name, and the model checks above.
 
 Also found: a typing mismatch led to select-all-and-retype, which erased existing text (fixed, see CHANGELOG); the Save dialog was not ready in 3 of 5 saves (fixed); 12+ replies hit the 400-token cap (now 1000); a stopped step kept showing "Running" (fixed). Passed: Stop mid-typing (about 0.25 s), the first banner text, no launch of the user's Chrome, "Don't allow" on approval cards, tray Quit. Tests on the PC: backend 152 passed / 11 skipped, desktop 14/14, Windows 7 of 8 (the save test). Ollama peak 4.8 GB, lowest free RAM 2.3 GB.
 

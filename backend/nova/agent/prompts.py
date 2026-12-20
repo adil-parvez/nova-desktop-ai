@@ -2,23 +2,35 @@
 
 from __future__ import annotations
 
-PLAN_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "goal": {"type": "string"},
-        "steps": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
-        "clarification": {"type": "string"},
-    },
-    "required": ["goal", "steps", "clarification"],
-}
+
+def plan_schema(tools: list[str]) -> dict:
+    """Each step names the one tool it uses, so NOVA can tell the model which step is next."""
+    return {
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string", "maxLength": 200},
+            "steps": {"type": "array", "maxItems": 12, "items": {
+                "type": "object",
+                "properties": {"do": {"type": "string", "maxLength": 120},
+                               "tool": {"type": "string", "enum": tools}},
+                "required": ["do", "tool"]}},
+            "clarification": {"type": "string", "maxLength": 300},
+        },
+        "required": ["goal", "steps", "clarification"],
+    }
+
 
 PLANNER_SYSTEM = """You are NOVA, an assistant that operates a Windows PC for the user.
 Turn the user's request into a short plan of concrete steps using these tools:
 {tools}
 
 Rules:
-- Each step is one simple action, for example "Open Notepad" or "Type the sentence".
-- Use at most 12 steps. Fewer is better.
+- Each step is one simple action with the one tool it uses, for example
+  {{"do": "Open Notepad", "tool": "launch_app"}} or {{"do": "Type the paragraph",
+  "tool": "type_text"}}. The last step is {{"do": "Tell the user the result", "tool": "finish"}}.
+- Use at most 12 steps. Fewer is better. Use only the tools listed above.
+- To give the user information, find it (for example with search_web or read_window), then
+  finish. Do not read the same thing twice.
 - For a website, the first step is "Open <address> with open_web_page". Do not add a step to
   open Chrome or another browser unless the user asked for that browser.
 - Files can only be saved inside these approved folders: {folders}
@@ -67,18 +79,21 @@ Rules:
 - Never try to get around a denied action."""
 
 
-def actor_user_message(instruction: str, plan: list[str], history: list[str], observation: str,
-                       folders: list[str], note: str | None = None) -> str:
-    plan_txt = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan)) or "(no plan)"
+def actor_user_message(instruction: str, plan: str, next_step: str, history: list[str],
+                       info: list[str], observation: str, folders: list[str],
+                       note: str | None = None) -> str:
     hist_txt = "\n".join(history) or "(nothing yet)"
     parts = [
         f"TASK: {instruction}",
-        f"PLAN:\n{plan_txt}",
+        f"PLAN:\n{plan}",
         f"APPROVED FOLDERS: {', '.join(folders) or '(none)'}",
         f"ACTIONS SO FAR (most recent last):\n{hist_txt}",
-        f"OBSERVATION:\n{observation}",
     ]
+    if info:
+        parts.append("INFORMATION FOUND SO FAR (use this; no need to read it again):\n"
+                     + "\n\n".join(info))
+    parts.append(f"OBSERVATION:\n{observation}")
     if note:
         parts.append(f"NOTE: {note}")
-    parts.append("What is the next single action?")
+    parts.append(f"NEXT: {next_step}\nWhat is the next single action?")
     return "\n\n".join(parts)
