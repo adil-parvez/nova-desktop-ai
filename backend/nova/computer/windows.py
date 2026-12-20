@@ -723,8 +723,16 @@ class WindowsComputer:
         if dialog is None:
             # Always "Save As" (Ctrl+Shift+S), never Ctrl+S: Ctrl+S silently overwrites a
             # document that already has a file, without our folder and overwrite checks.
+            # The dialog can take several seconds to open while the model is running (it
+            # did not appear within 5 s on CI and on the PC). Wait longer, and press the
+            # shortcut once more only if the document window is still in front.
             send_keys("^+s")
-            dialog = self._find_dialog(min(timeout_s, 5.0))
+            dialog = self._find_dialog(min(timeout_s, 8.0))
+            if dialog is None:
+                again = self.foreground()
+                if again is not None and again.handle == fg.handle:
+                    send_keys("^+s")
+                    dialog = self._find_dialog(min(timeout_s, 8.0))
         if dialog is None:
             raise AutomationError("The Save As dialog did not appear, so nothing was saved.")
         dlg = self._wrapper(dialog.handle)
