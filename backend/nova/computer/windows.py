@@ -185,6 +185,79 @@ def _caret_to_end(editor) -> None:
     send_keys("^{END}")
 
 
+_LISTED_CONTROLS = ("Button", "Edit", "MenuItem", "TabItem", "Hyperlink", "CheckBox",
+                    "RadioButton", "ComboBox", "ListItem", "TreeItem", "SplitButton", "DataItem",
+                    "Slider")
+
+
+def _element_model(el) -> UIElement:
+    """A control with the states its UI Automation patterns report (each one optional)."""
+    ei = el.element_info
+    r = ei.rectangle
+    m = UIElement(name=ei.name or "", control_type=ei.control_type or "",
+                  automation_id=ei.automation_id or "",
+                  rect=Rect(left=r.left, top=r.top, right=r.right, bottom=r.bottom),
+                  enabled=bool(ei.enabled))
+    try:
+        m.toggled = {0: False, 1: True}.get(int(el.iface_toggle.CurrentToggleState))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        state = int(el.iface_expand_collapse.CurrentExpandCollapseState)
+        m.expanded = {0: False, 1: True, 2: True}.get(state)  # 3 = leaf, no state
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        m.selected = bool(el.iface_selection_item.CurrentIsSelected)
+    except Exception:  # noqa: BLE001
+        pass
+    if ei.control_type in ("Edit", "ComboBox", "Slider"):
+        try:
+            m.value = str(el.iface_value.CurrentValue)
+        except Exception:  # noqa: BLE001
+            pass
+    return m
+
+
+def _scroll_into_view(el) -> None:
+    try:
+        el.iface_scroll_item.ScrollIntoView()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _ocr_image(img) -> str:
+    """OCR a PIL image with Windows.Media.Ocr in the user's display languages."""
+    import asyncio
+
+    from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.storage.streams import DataWriter
+
+    engine = OcrEngine.try_create_from_user_profile_languages()
+    if engine is None:
+        raise AutomationError("Windows has no text recognition language installed "
+                              "(Settings > Time & language > Language).")
+    limit = int(OcrEngine.max_image_dimension)
+    # Small text reads better enlarged; stay within the engine's size limit.
+    scale = 2.0 if max(img.size) * 2 <= limit and img.width < 1600 else 1.0
+    if max(img.size) * scale > limit:
+        scale = limit / max(img.size)
+    if scale != 1.0:
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+    bgra = img.convert("RGBA").tobytes("raw", "BGRA")
+    writer = DataWriter()
+    writer.write_bytes(bgra)
+    bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8,
+                                                    img.width, img.height)
+
+    async def recognise():
+        return await engine.recognize_async(bitmap)
+
+    result = asyncio.run(recognise())
+    return "\n".join(line.text for line in result.lines).strip()
+
+
 def _set_dpi_aware() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
@@ -486,19 +559,53 @@ class WindowsComputer:
         out: list[UIElement] = []
         for el in w.descendants():
             ei = el.element_info
-            if ei.control_type not in ("Button", "Edit", "MenuItem", "TabItem", "Hyperlink",
-                                       "CheckBox", "RadioButton", "ComboBox", "ListItem"):
+            if ei.control_type not in _LISTED_CONTROLS:
                 continue
             if not ei.name:
                 continue
-            r = ei.rectangle
-            out.append(UIElement(name=ei.name, control_type=ei.control_type,
-                                 automation_id=ei.automation_id or "",
-                                 rect=Rect(left=r.left, top=r.top, right=r.right, bottom=r.bottom),
-                                 enabled=bool(ei.enabled)))
+            out.append(_element_model(el))
             if len(out) >= limit:
                 break
         return out
+
+    def set_element_state(self, handle: int, name: str, action: str,
+                          control_type: str | None) -> UIElement:
+        el = self._wait_for_control(handle, name, control_type)
+        _scroll_into_view(el)
+        try:
+            if action == "toggle":
+                el.iface_toggle.Toggle()
+            elif action == "expand":
+                el.iface_expand_collapse.Expand()
+            elif action == "collapse":
+                el.iface_expand_collapse.Collapse()
+            elif action == "select":
+                el.iface_selection_item.Select()
+            else:
+                raise AutomationError(f"Unknown action '{action}'.")
+        except AutomationError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise AutomationError(f"'{el.element_info.name}' cannot be {action}d "
+                                  f"({el.element_info.control_type}).") from e
+        time.sleep(0.2)
+        return _element_model(el)
+
+    def ocr_window(self, handle: int, char_budget: int) -> str:
+        """Read a window's pixels with Windows' built-in offline OCR (Windows.Media.Ocr).
+
+        Used only when UI Automation gives no readable text. Nothing leaves the PC.
+        """
+        import mss
+        from PIL import Image
+
+        w = self._wrapper(handle)
+        r = w.rectangle()
+        width, height = max(1, r.right - r.left), max(1, r.bottom - r.top)
+        with mss.mss() as sct:
+            raw = sct.grab({"left": r.left, "top": r.top, "width": width, "height": height})
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        return _ocr_image(img)[:char_budget]
 
     def _find_control(self, handle: int, name: str, control_type: str | None):
         w = self._wrapper(handle)
@@ -510,7 +617,7 @@ class WindowsComputer:
                 return w, d
         return w, None
 
-    def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement:
+    def _wait_for_control(self, handle: int, name: str, control_type: str | None):
         # UWP apps (Calculator) fill in their controls a moment after the window appears.
         deadline = time.monotonic() + 3.0
         w, el = self._find_control(handle, name, control_type)
@@ -519,14 +626,16 @@ class WindowsComputer:
             w, el = self._find_control(handle, name, control_type)
         if el is None:
             raise AutomationError(f"No '{name}' control found in '{w.element_info.name}'.")
+        return el
+
+    def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement:
+        el = self._wait_for_control(handle, name, control_type)
+        _scroll_into_view(el)
         try:
             el.invoke()
         except Exception:  # noqa: BLE001
             el.click_input()
-        ei = el.element_info
-        r = ei.rectangle
-        return UIElement(name=ei.name, control_type=ei.control_type,
-                         rect=Rect(left=r.left, top=r.top, right=r.right, bottom=r.bottom))
+        return _element_model(el)
 
     def set_edit_text(self, handle: int, name: str | None, text: str) -> None:
         w = self._wrapper(handle)

@@ -35,6 +35,7 @@ class FakeWindow:
     saved_path: str | None = None
     elements: list[UIElement] = field(default_factory=list)
     calc_display: str = "0"
+    ocr_text: str = ""  # what OCR "sees" in windows without readable text
 
 
 class FakeComputer:
@@ -198,6 +199,26 @@ class FakeComputer:
 
     def set_edit_text(self, handle: int, name: str | None, text: str) -> None:
         raise AutomationError("Not supported in the fake computer.")
+
+    def set_element_state(self, handle: int, name: str, action: str,
+                          control_type: str | None) -> UIElement:
+        with self.lock:
+            w = self._win(handle)
+            for i, el in enumerate(w.elements):
+                if el.name.lower() != name.lower():
+                    continue
+                field, value = {"toggle": ("toggled", not el.toggled), "expand": ("expanded", True),
+                                "collapse": ("expanded", False), "select": ("selected", True)}[action]
+                if getattr(el, field) is None:
+                    raise AutomationError(f"'{el.name}' cannot be {action}d.")
+                w.elements[i] = el.model_copy(update={field: value})
+                self.log.append(f"{action} {el.name}")
+                return w.elements[i]
+            raise AutomationError(f"No '{name}' control found in {w.title}.")
+
+    def ocr_window(self, handle: int, char_budget: int) -> str:
+        with self.lock:
+            return self._win(handle).ocr_text[:char_budget]
 
     # ---- ScreenCapture ----
     def capture(self, max_width: int, jpeg_quality: int) -> Screenshot:

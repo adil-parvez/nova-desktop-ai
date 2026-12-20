@@ -20,7 +20,7 @@
 | `tools/builtin.py` | The 16 core tools (apps, keyboard, mouse, windows, files, open/read page) |
 | `tools/web.py` | Phase 2 web tools: `list_page_parts`, `click_web`, `fill_web_field`, `choose_web_option`, `press_web_key`, `scroll_web`, `go_back`, `list_tabs`, `switch_tab`, `search_web` |
 | `computer/base.py` | Automation interfaces |
-| `computer/windows.py` | Windows implementation |
+| `computer/windows.py` | Windows implementation: UI Automation (controls with toggle, expand, selection and value states), SendInput/UIA text entry, mss screenshots, Windows.Media.Ocr for windows without accessible text |
 | `computer/fake.py` | Simulated computer for tests |
 | `computer/runner.py` | One dedicated thread per automation stack (UIA/COM and Playwright are thread-bound) with timeouts |
 | `browser/controller.py` | Playwright persistent context on installed Chrome/Edge, separate profile, Chrome sandbox on. Pages are shown to the model as an accessibility snapshot in Playwright's "ai" mode (parts with refs such as `e7`, unnamed wrappers dropped, links made absolute) and acted on with `get_by_ref`. Before each action the tools read the part's details (type, label, autocomplete, form, submit, download) and the page's signals (password, one-time code, card fields, CAPTCHA). New tabs become the current page; downloads are cancelled unless a tool set an approved folder for that click |

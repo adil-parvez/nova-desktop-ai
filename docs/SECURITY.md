@@ -20,6 +20,8 @@
 | Shortcut policy: Windows-key combos, Ctrl+Alt+Del, Task Manager blocked; Alt+F4, Ctrl+W, Delete, Ctrl+P, Ctrl+Enter need approval | `PressKeys` |
 | Clicking controls named like Send, Delete, Pay, Buy, Submit, Install, Sign in, Publish, Share needs approval | `ClickControl` |
 | Coordinate clicks always need approval | `ClickAt` |
+| `set_control` follows the same rules as `click_control`: sensitive names and windows NOVA did not open need approval | `SetControl` |
+| OCR runs locally through Windows; window images are never stored or sent anywhere | `windows.py` |
 | Closing windows needs approval | `CloseWindow` |
 | Only http/https URLs; browser uses a separate NOVA profile, never the user's passwords or cookies | `browser/controller.py` |
 | Limits: 25 actions, 10 minutes per task, same action blocked on its third repeat, 30 s per action, 3 failures in a row | `config.py` |

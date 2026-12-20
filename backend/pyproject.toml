@@ -17,6 +17,14 @@ dependencies = [
   "pywin32>=306; sys_platform == 'win32'",
   "comtypes>=1.4; sys_platform == 'win32'",
   "playwright>=1.64",  # aria_snapshot(mode="ai") and get_by_ref
+  # Windows' built-in offline OCR (Windows.Media.Ocr) for windows without readable text.
+  "winrt-runtime>=3.0; sys_platform == 'win32'",
+  "winrt-Windows.Media.Ocr>=3.0; sys_platform == 'win32'",
+  "winrt-Windows.Graphics.Imaging>=3.0; sys_platform == 'win32'",
+  "winrt-Windows.Storage.Streams>=3.0; sys_platform == 'win32'",
+  "winrt-Windows.Globalization>=3.0; sys_platform == 'win32'",
+  "winrt-Windows.Foundation>=3.0; sys_platform == 'win32'",
+  "winrt-Windows.Foundation.Collections>=3.0; sys_platform == 'win32'",
 ]
 
 [project.scripts]

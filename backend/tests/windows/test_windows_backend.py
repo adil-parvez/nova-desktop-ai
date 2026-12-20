@@ -122,6 +122,30 @@ def test_typing_paths_are_exact(wc):
     wc.press_keys(["backspace"])
 
 
+def test_ocr_reads_a_window(wc):
+    """Windows' built-in OCR on a real window (used when a window has no readable text)."""
+    w = _launch(wc, "notepad")
+    wc.type_text("NOVA OCR TEST 42", threading.Event())
+    time.sleep(0.5)
+    text = wc.ocr_window(w.handle, 5000)
+    print("OCR saw:", repr(text))
+    assert "NOVA" in text.upper() and "42" in text
+    wc.press_keys(["ctrl", "a"])
+    wc.press_keys(["backspace"])
+
+
+def test_control_states_and_expand_menu(wc):
+    w = _launch(wc, "notepad")
+    els = wc.list_elements(w.handle, 150)
+    print("Notepad controls:", [e.describe() for e in els])
+    assert all(e.rect is not None for e in els)
+    el = wc.set_element_state(w.handle, "Edit", "expand", "MenuItem")
+    print("After expand:", el.describe())
+    assert el.expanded in (True, None)
+    wc.press_keys(["esc"])
+    wc.press_keys(["esc"])
+
+
 def test_calculator_buttons(wc):
     w = _launch(wc, "calculator")
     time.sleep(1.5)

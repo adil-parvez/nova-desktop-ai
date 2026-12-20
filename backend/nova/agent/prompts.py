@@ -34,6 +34,7 @@ Rules:
 - Choose exactly ONE next action. Reply only with JSON: thought, action {{tool, args}}, expect.
 - Check the OBSERVATION before acting. Never assume an earlier action worked; look at its result.
 - Prefer click_control over click_at. Use list_controls to find control names.
+- Use set_control to tick a check box, open or close a list or menu, or select an item or tab.
 - To save a document use save_file with a full path inside an approved folder.
 - For ANY website use open_web_page first (even if it looks open already), then
   read_web_page to get its text. Never type a web

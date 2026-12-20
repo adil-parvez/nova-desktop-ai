@@ -264,6 +264,31 @@ class TypeText(Tool):
             "Select all with ctrl+a, then type the text again."))
 
 
+_OCR_BELOW_CHARS = 20
+_NO_CHANGE = (" Nothing in the window seems to have changed; check whether it worked before "
+              "going on.")
+
+
+async def _fingerprint(ctx: ToolContext) -> tuple | None:
+    """A cheap summary of the window in front, to notice actions that changed nothing."""
+    try:
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is None:
+            return None
+        text = await ctx.auto(ctx.computer.reader.window_text, fg.handle, 3000)
+        return fg.handle, fg.title, hash(text)
+    except AutomationError:
+        return None
+
+
+async def _changed_since(ctx: ToolContext, before: tuple | None) -> bool:
+    if before is None:
+        return True  # could not tell; do not claim nothing happened
+    await asyncio.sleep(0.4)
+    after = await _fingerprint(ctx)
+    return after is None or after != before
+
+
 SAFE_SHORTCUTS = {
     "enter", "tab", "shift+tab", "esc", "escape", "up", "down", "left", "right", "home", "end",
     "pageup", "pagedown", "backspace", "space", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z",
@@ -350,10 +375,7 @@ class ListControls(Tool):
         if fg is None:
             return ToolResult(ok=False, message="No window is in front.")
         els = await ctx.auto(ctx.computer.reader.list_elements, fg.handle, a.limit)
-        lines = []
-        for e in els:
-            pos = f" at {e.rect.center}" if e.rect else ""
-            lines.append(f"- {e.control_type} '{e.name}'{pos}{'' if e.enabled else ' (disabled)'}")
+        lines = [f"- {e.describe()}" for e in els]
         return ToolResult(ok=True, message=f"Controls in '{fg.title}':\n" + ("\n".join(lines) or
                                                                              "(none found)"))
 
@@ -383,8 +405,48 @@ class ClickControl(Tool):
         fg = await ctx.auto(ctx.computer.apps.foreground)
         if fg is None:
             return ToolResult(ok=False, message="No window is in front.")
+        before = await _fingerprint(ctx)
         el = await ctx.auto(ctx.computer.reader.click_element, fg.handle, a.name, a.control_type)
-        return ToolResult(ok=True, message=f"Clicked {el.control_type} '{el.name}' in '{fg.title}'.")
+        changed = await _changed_since(ctx, before)
+        return ToolResult(ok=True, verified=changed, message=(
+            f"Clicked {el.control_type} '{el.name}' in '{fg.title}'." + _NO_CHANGE * (not changed)))
+
+
+class SetControl(Tool):
+    name = "set_control"
+    summary = ("Change a control by name in the window in front: toggle a check box, expand or "
+               "collapse a list or menu, or select an item or tab.")
+
+    class Args(BaseModel):
+        name: str = Field(..., min_length=1, max_length=200)
+        action: Literal["toggle", "expand", "collapse", "select"]
+        control_type: str | None = Field(None, max_length=40)
+
+    def describe(self, a):
+        return f"{a.action.capitalize()} '{a.name}'"
+
+    async def assess(self, a, ctx):
+        if _sensitive(a.name):
+            return Assessment(risk=Risk.CONFIRM,
+                              description=f"{self.describe(a)} (may change or send something)")
+        foreign = await _foreign_window(ctx)
+        if foreign is not None:
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"{self.describe(a)} in '{foreign.title}', a window NOVA did not open"))
+        return Assessment(risk=Risk.SAFE, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        fg = await ctx.auto(ctx.computer.apps.foreground)
+        if fg is None:
+            return ToolResult(ok=False, message="No window is in front.")
+        el = await ctx.auto(ctx.computer.reader.set_element_state, fg.handle, a.name, a.action,
+                            a.control_type)
+        expected = {"expand": ("expanded", True), "collapse": ("expanded", False),
+                    "select": ("selected", True)}.get(a.action)
+        ok = True if expected is None else getattr(el, expected[0]) in (expected[1], None)
+        return ToolResult(ok=ok, verified=ok if expected else None,
+                          message=f"{self.describe(a)} done. Now: {el.describe()}." if ok else
+                          f"{self.describe(a)} did not take effect. Now: {el.describe()}.")
 
 
 class ClickAt(Tool):
@@ -406,8 +468,11 @@ class ClickAt(Tool):
         return Assessment(risk=Risk.CONFIRM, description=self.describe(a))
 
     async def run(self, a, ctx):
+        before = await _fingerprint(ctx)
         await ctx.auto(ctx.computer.input.click_at, a.x, a.y, a.button, a.double)
-        return ToolResult(ok=True, message=f"{self.describe(a)} done.")
+        changed = await _changed_since(ctx, before)
+        return ToolResult(ok=True, verified=changed,
+                          message=f"{self.describe(a)} done." + _NO_CHANGE * (not changed))
 
 
 class Scroll(Tool):
@@ -428,21 +493,36 @@ class Scroll(Tool):
 # ---------------------------------------------------------------- screen
 class ReadWindow(Tool):
     name = "read_window"
-    summary = "Read the visible text of the window in front."
+    summary = ("Read the visible text of the window in front. Windows without readable text are "
+               "read with OCR; set ocr to true to force it.")
 
     class Args(BaseModel):
-        pass
+        ocr: bool = False
 
     def describe(self, a):
-        return "Read the text in the window"
+        return "Read the text in the window" + (" with OCR" if a.ocr else "")
 
     async def run(self, a, ctx):
         fg = await ctx.auto(ctx.computer.apps.foreground)
         if fg is None:
             return ToolResult(ok=False, message="No window is in front.")
-        text = await ctx.auto(ctx.computer.reader.window_text, fg.handle,
-                              ctx.settings.agent.observation_char_budget)
-        return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text or '(no readable text)'}")
+        budget = ctx.settings.agent.observation_char_budget
+        text = "" if a.ocr else await ctx.auto(ctx.computer.reader.window_text, fg.handle, budget)
+        if len(text.strip()) >= _OCR_BELOW_CHARS:
+            return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text}")
+        # Little or no accessible text (images, custom-drawn apps): read the pixels instead.
+        try:
+            seen = await ctx.auto(ctx.computer.reader.ocr_window, fg.handle, budget,
+                                  timeout_s=max(30.0, ctx.settings.agent.action_timeout_s))
+        except AutomationError as e:
+            return ToolResult(ok=bool(text), message=(
+                f"Text in '{fg.title}':\n{text or '(no readable text)'}\nOCR could not run: {e}"))
+        if not seen.strip():
+            return ToolResult(ok=True, message=f"Text in '{fg.title}':\n{text or '(no readable text)'}"
+                              "\nOCR found no text either.")
+        return ToolResult(ok=True, message=(
+            f"Text in '{fg.title}' read with OCR (may contain recognition errors):\n{seen}"
+            + (f"\nAccessible text: {text}" if text.strip() else "")))
 
 
 class TakeScreenshot(Tool):
@@ -594,7 +674,8 @@ def default_registry() -> ToolRegistry:
 
     return ToolRegistry([
         LaunchApp(), ListWindows(), FocusWindow(), CloseWindow(), TypeText(), PressKeys(),
-        ListControls(), ClickControl(), ClickAt(), Scroll(), ReadWindow(), TakeScreenshot(),
+        ListControls(), ClickControl(), SetControl(), ClickAt(), Scroll(), ReadWindow(),
+        TakeScreenshot(),
         SaveFile(), OpenWebPage(), ReadWebPage(), *(t() for t in WEB_TOOLS), Finish(),
     ])
 

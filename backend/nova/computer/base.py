@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -45,6 +45,28 @@ class UIElement(BaseModel):
     automation_id: str = ""
     rect: Rect | None = None
     enabled: bool = True
+    # States read through UI Automation patterns, when the control has them.
+    value: str | None = None
+    toggled: bool | None = None      # check boxes, toggle buttons
+    expanded: bool | None = None     # combo boxes, tree items, menus
+    selected: bool | None = None     # list items, tabs, radio buttons
+
+    def describe(self) -> str:
+        bits = [f"{self.control_type} '{self.name}'"]
+        if self.value:
+            bits.append(f"value '{self.value[:60]}'")
+        for state, on, off in ((self.toggled, "on", "off"), (self.expanded, "open", "closed"),
+                               (self.selected, "selected", "")):
+            if state is not None and (on if state else off):
+                bits.append(on if state else off)
+        if not self.enabled:
+            bits.append("disabled")
+        if self.rect:
+            bits.append(f"at {self.rect.center}")
+        return ", ".join(bits)
+
+
+ControlAction = Literal["toggle", "expand", "collapse", "select"]
 
 
 class Screenshot(BaseModel):
@@ -84,6 +106,9 @@ class ScreenReader(Protocol):
     def list_elements(self, handle: int, limit: int) -> list[UIElement]: ...
     def click_element(self, handle: int, name: str, control_type: str | None) -> UIElement: ...
     def set_edit_text(self, handle: int, name: str | None, text: str) -> None: ...
+    def set_element_state(self, handle: int, name: str, action: ControlAction,
+                          control_type: str | None) -> UIElement: ...
+    def ocr_window(self, handle: int, char_budget: int) -> str: ...
 
 
 class ScreenCapture(Protocol):
