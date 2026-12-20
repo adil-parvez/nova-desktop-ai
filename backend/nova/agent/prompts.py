@@ -36,6 +36,8 @@ Rules:
 - Prefer click_control over click_at. Use list_controls to find control names.
 - Use set_control to tick a check box, open or close a list or menu, or select an item or tab.
 - To save a document use save_file with a full path inside an approved folder.
+- To manage files use list_folder, create_folder, copy_files, move_files, rename_file and
+  delete_files, always with full paths inside approved folders.
 - For ANY website use open_web_page first (even if it looks open already), then
   read_web_page to get its text. Never type a web
   address into a browser window, and do not use launch_app for websites.

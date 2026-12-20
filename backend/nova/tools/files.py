@@ -1,0 +1,270 @@
+"""Phase 2 file tools: manage files inside approved folders only.
+
+Every path is checked by the folder guard (fully resolved, inside an approved folder).
+Deleting always needs approval and sends items to the Recycle Bin. Replacing an
+existing file needs approval. Changing more than BULK_LIMIT items at once needs one
+approval that lists every item. Approved folders themselves can't be moved or deleted.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from nova.security.paths import PathRejected, is_inside
+from nova.tools.base import Assessment, Risk, Tool, ToolContext, ToolResult
+
+BULK_LIMIT = 5
+_BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _deny(desc: str, reason: str) -> Assessment:
+    return Assessment(risk=Risk.DENY, description=desc, deny_reason=reason)
+
+
+def _is_root(ctx: ToolContext, p: Path) -> bool:
+    return any(os.path.normcase(str(p)) == os.path.normcase(str(a)) for a in ctx.folders.approved)
+
+
+def _list(paths: list[Path]) -> str:
+    return "; ".join(p.name for p in paths)
+
+
+def _check_all(ctx: ToolContext, raws: list[str]) -> list[Path]:
+    return [ctx.folders.check(r) for r in raws]
+
+
+class ListFolder(Tool):
+    name = "list_folder"
+    summary = "List the files and folders inside an approved folder."
+
+    class Args(BaseModel):
+        path: str = Field(..., min_length=2, max_length=260)
+
+    def describe(self, a):
+        return f"List the folder {a.path}"
+
+    async def assess(self, a, ctx):
+        try:
+            p = ctx.folders.check(a.path)
+        except PathRejected as e:
+            return _deny(self.describe(a), str(e))
+        if not p.is_dir():
+            return _deny(self.describe(a), f"{p} is not a folder.")
+        return Assessment(risk=Risk.SAFE, description=self.describe(a))
+
+    async def run(self, a, ctx):
+        p = ctx.folders.check(a.path)
+        entries = sorted(p.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
+        lines = []
+        for e in entries[:200]:
+            if e.is_dir():
+                lines.append(f"[folder] {e.name}")
+            else:
+                st = e.stat()
+                when = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+                lines.append(f"{e.name}  ({st.st_size} bytes, changed {when})")
+        more = f"\n... and {len(entries) - 200} more" if len(entries) > 200 else ""
+        return ToolResult(ok=True, message=f"{p} contains {len(entries)} items:\n"
+                          + ("\n".join(lines) or "(empty)") + more)
+
+
+class CreateFolder(Tool):
+    name = "create_folder"
+    summary = "Create a new folder inside an approved folder."
+
+    class Args(BaseModel):
+        path: str = Field(..., min_length=2, max_length=260)
+
+    def describe(self, a):
+        return f"Create the folder {a.path}"
+
+    async def assess(self, a, ctx):
+        try:
+            p = ctx.folders.check(a.path)
+        except PathRejected as e:
+            return _deny(self.describe(a), str(e))
+        if _BAD_NAME.search(p.name):
+            return _deny(self.describe(a), f"'{p.name}' is not a valid folder name.")
+        if p.exists() and not p.is_dir():
+            return _deny(self.describe(a), f"A file named {p.name} is already there.")
+        return Assessment(risk=Risk.SAFE, description=f"Create the folder {p}")
+
+    async def run(self, a, ctx):
+        p = ctx.folders.check(a.path)
+        existed = p.is_dir()
+        p.mkdir(parents=True, exist_ok=True)
+        return ToolResult(ok=p.is_dir(), verified=p.is_dir(),
+                          message=f"The folder {p} {'already existed' if existed else 'was created'}.")
+
+
+class _Transfer(Tool):
+    """copy_files and move_files: items into a destination folder."""
+
+    verb = "copy"
+
+    class Args(BaseModel):
+        sources: list[str] = Field(..., min_length=1, max_length=200)
+        destination_folder: str = Field(..., min_length=2, max_length=260)
+
+    def describe(self, a):
+        n = len(a.sources)
+        what = Path(a.sources[0]).name if n == 1 else f"{n} items"
+        return f"{self.verb.capitalize()} {what} to {a.destination_folder}"
+
+    async def assess(self, a, ctx):
+        desc = self.describe(a)
+        try:
+            srcs = _check_all(ctx, a.sources)
+            dest = ctx.folders.check(a.destination_folder)
+        except PathRejected as e:
+            return _deny(desc, str(e))
+        missing = [s for s in srcs if not s.exists()]
+        if missing:
+            return _deny(desc, f"Not found: {_list(missing)}.")
+        if not dest.is_dir():
+            return _deny(desc, f"{dest} is not an existing folder. Create it first with "
+                               "create_folder.")
+        if self.verb == "move" and any(_is_root(ctx, s) for s in srcs):
+            return _deny(desc, "An approved folder itself cannot be moved.")
+        if any(s.is_dir() and is_inside(dest, s) for s in srcs):
+            return _deny(desc, "A folder cannot be put inside itself.")
+        if self.verb == "copy" and any(s.is_dir() for s in srcs):
+            return _deny(desc, "Only files can be copied. Create a folder and copy the files "
+                               "into it.")
+        clashes = [dest / s.name for s in srcs if (dest / s.name).exists()
+                   and os.path.normcase(str(dest / s.name)) != os.path.normcase(str(s))]
+        if clashes:
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"{desc}, replacing existing: {_list(clashes)}"))
+        if len(srcs) > BULK_LIMIT or any(s.is_dir() for s in srcs):
+            return Assessment(risk=Risk.CONFIRM, description=f"{desc}: {_list(srcs)}")
+        return Assessment(risk=Risk.SAFE, description=f"{desc}: {_list(srcs)}")
+
+    async def run(self, a, ctx):
+        srcs = _check_all(ctx, a.sources)
+        dest = ctx.folders.check(a.destination_folder)
+        done, failed = [], []
+        for s in srcs:
+            target = dest / s.name
+            ctx.folders.check(str(target))  # re-check the final path
+            try:
+                if self.verb == "copy":
+                    shutil.copy2(s, target)
+                else:
+                    if target.exists() and target.is_file():
+                        target.unlink()  # approved replacement
+                    shutil.move(str(s), str(target))
+                ok = target.exists() and (self.verb == "copy" or not s.exists())
+            except OSError as e:
+                failed.append(f"{s.name} ({e.strerror or e})")
+                continue
+            (done if ok else failed).append(s.name)
+        msg = f"{self.verb.capitalize()}d {len(done)} item(s) to {dest}: {', '.join(done) or '-'}."
+        if failed:
+            msg += f" Failed: {', '.join(failed)}."
+        return ToolResult(ok=not failed, verified=not failed, message=msg)
+
+
+class CopyFiles(_Transfer):
+    name = "copy_files"
+    summary = "Copy files into a folder (both inside approved folders)."
+    verb = "copy"
+
+
+class MoveFiles(_Transfer):
+    name = "move_files"
+    summary = "Move files or folders into a folder (both inside approved folders)."
+    verb = "move"
+
+
+class RenameFile(Tool):
+    name = "rename_file"
+    summary = "Rename a file or folder inside an approved folder (new name only, no path)."
+
+    class Args(BaseModel):
+        path: str = Field(..., min_length=2, max_length=260)
+        new_name: str = Field(..., min_length=1, max_length=200)
+
+    def describe(self, a):
+        return f"Rename {Path(a.path).name} to {a.new_name}"
+
+    async def assess(self, a, ctx):
+        desc = self.describe(a)
+        try:
+            p = ctx.folders.check(a.path)
+        except PathRejected as e:
+            return _deny(desc, str(e))
+        if not p.exists():
+            return _deny(desc, f"{p} was not found.")
+        if _is_root(ctx, p):
+            return _deny(desc, "An approved folder itself cannot be renamed.")
+        if _BAD_NAME.search(a.new_name) or a.new_name.strip(" .") != a.new_name or \
+                a.new_name in (".", ".."):
+            return _deny(desc, f"'{a.new_name}' is not a valid name (no path or special characters).")
+        target = p.with_name(a.new_name)
+        try:
+            ctx.folders.check(str(target))
+        except PathRejected as e:
+            return _deny(desc, str(e))
+        if target.exists() and os.path.normcase(str(target)) != os.path.normcase(str(p)):
+            return _deny(desc, f"Something named {a.new_name} is already there.")
+        return Assessment(risk=Risk.SAFE, description=desc)
+
+    async def run(self, a, ctx):
+        p = ctx.folders.check(a.path)
+        target = ctx.folders.check(str(p.with_name(a.new_name)))
+        p.rename(target)
+        ok = target.exists()
+        return ToolResult(ok=ok, verified=ok, message=f"Renamed to {target}." if ok else
+                          f"{p.name} could not be renamed.")
+
+
+class DeleteFiles(Tool):
+    name = "delete_files"
+    summary = "Move files or folders to the Recycle Bin (always asks the user first)."
+
+    class Args(BaseModel):
+        paths: list[str] = Field(..., min_length=1, max_length=200)
+
+    def describe(self, a):
+        n = len(a.paths)
+        return f"Move {Path(a.paths[0]).name if n == 1 else f'{n} items'} to the Recycle Bin"
+
+    async def assess(self, a, ctx):
+        desc = self.describe(a)
+        try:
+            paths = _check_all(ctx, a.paths)
+        except PathRejected as e:
+            return _deny(desc, str(e))
+        missing = [p for p in paths if not p.exists()]
+        if missing:
+            return _deny(desc, f"Not found: {_list(missing)}.")
+        if any(_is_root(ctx, p) for p in paths):
+            return _deny(desc, "An approved folder itself cannot be deleted.")
+        return Assessment(risk=Risk.CONFIRM, description=f"{desc}: {_list(paths)}")
+
+    async def run(self, a, ctx):
+        from send2trash import send2trash
+
+        paths = _check_all(ctx, a.paths)
+        done, failed = [], []
+        for p in paths:
+            try:
+                send2trash(str(p))
+            except Exception as e:  # noqa: BLE001
+                failed.append(f"{p.name} ({e})")
+                continue
+            (failed if p.exists() else done).append(p.name)
+        msg = f"Moved {len(done)} item(s) to the Recycle Bin: {', '.join(done) or '-'}."
+        if failed:
+            msg += f" Failed: {', '.join(failed)}."
+        return ToolResult(ok=not failed, verified=not failed, message=msg)
+
+
+FILE_TOOLS = [ListFolder, CreateFolder, CopyFiles, MoveFiles, RenameFile, DeleteFiles]

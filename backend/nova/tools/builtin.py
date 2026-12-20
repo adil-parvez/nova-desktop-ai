@@ -670,13 +670,15 @@ class Finish(Tool):
 
 
 def default_registry() -> ToolRegistry:
+    from nova.tools.files import FILE_TOOLS
     from nova.tools.web import WEB_TOOLS
 
     return ToolRegistry([
         LaunchApp(), ListWindows(), FocusWindow(), CloseWindow(), TypeText(), PressKeys(),
         ListControls(), ClickControl(), SetControl(), ClickAt(), Scroll(), ReadWindow(),
         TakeScreenshot(),
-        SaveFile(), OpenWebPage(), ReadWebPage(), *(t() for t in WEB_TOOLS), Finish(),
+        SaveFile(), *(t() for t in FILE_TOOLS), OpenWebPage(), ReadWebPage(),
+        *(t() for t in WEB_TOOLS), Finish(),
     ])
 
 

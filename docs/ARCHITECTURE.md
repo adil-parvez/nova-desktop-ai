@@ -18,6 +18,7 @@
 | `agent/prompts.py` | Planner and actor prompts, kept short for a 4B model |
 | `tools/base.py` | Tool, risk levels, registry, JSON schema for one action |
 | `tools/builtin.py` | The 16 core tools (apps, keyboard, mouse, windows, files, open/read page) |
+| `tools/files.py` | Phase 2 file tools inside approved folders: list, create folder, copy, move, rename, delete to Recycle Bin |
 | `tools/web.py` | Phase 2 web tools: `list_page_parts`, `click_web`, `fill_web_field`, `choose_web_option`, `press_web_key`, `scroll_web`, `go_back`, `list_tabs`, `switch_tab`, `search_web` |
 | `computer/base.py` | Automation interfaces |
 | `computer/windows.py` | Windows implementation: UI Automation (controls with toggle, expand, selection and value states), SendInput/UIA text entry, mss screenshots, Windows.Media.Ocr for windows without accessible text |
