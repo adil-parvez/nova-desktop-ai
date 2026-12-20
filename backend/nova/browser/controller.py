@@ -75,6 +75,25 @@ class PageSignals(BaseModel):
                 "finish with status need_user and ask the user to do it in NOVA's browser.")
 
 
+class FormField(BaseModel):
+    label: str
+    value: str = ""
+    kind: str = ""          # input type or tag
+    secret: bool = False    # password, card or one-time-code field: value never shown
+
+    @property
+    def empty(self) -> bool:
+        return not self.value.strip() and self.kind in _TEXT_KINDS
+
+    def shown(self) -> str:
+        if self.secret:
+            return f"{self.label} = (hidden)"
+        return f"{self.label} = " + (f"'{self.value}'" if self.value.strip() else "(empty)")
+
+
+_TEXT_KINDS = {"text", "email", "tel", "url", "number", "search", "textarea", "", "input"}
+
+
 class SearchResult(BaseModel):
     title: str
     url: str
@@ -96,6 +115,7 @@ class BrowserController(Protocol):
     def focused(self) -> WebElement | None: ...
     def signals(self) -> PageSignals: ...
     def search_results(self, limit: int) -> list[SearchResult]: ...
+    def form_fields(self, ref: str | None) -> list[FormField]: ...
     def click(self, ref: str) -> PageText: ...
     def fill(self, ref: str, text: str) -> str: ...
     def choose(self, ref: str, option: str) -> str: ...
@@ -193,6 +213,34 @@ _CONTROLS = ("input:not([type=hidden]), select, textarea, button, a[href], "
              "[contenteditable=''], [contenteditable='true']")
 _WRAPS_ONE_CONTROL_JS = (f"e => !e.matches({_CONTROLS!r}) && "
                          f"e.querySelectorAll({_CONTROLS!r}).length === 1")
+
+# The fields of the form a part belongs to, with their current values, so NOVA can check
+# them before sending (the real model once sent a form with the message left empty).
+_FORM_FIELDS_JS = """e => {
+  const form = e.form || e.closest('form');
+  if (!form) return [];
+  const vis = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const own = l => Array.from(l.childNodes).filter(n => n.nodeType === 3)
+                     .map(n => n.textContent).join(' ').trim() || l.innerText;
+  const out = [];
+  for (const f of form.elements) {
+    const tag = f.tagName.toLowerCase(), type = (f.type || '').toLowerCase();
+    if (!vis(f) || tag === 'button' || tag === 'fieldset' || tag === 'output' || tag === 'object'
+        || ['hidden', 'submit', 'button', 'reset', 'image', 'file'].includes(type)) continue;
+    const label = (f.labels && f.labels.length ? Array.from(f.labels).map(own).join(' ') : '')
+      || f.getAttribute('aria-label') || f.placeholder || f.name || f.id || tag;
+    let value = '';
+    if (tag === 'select') value = f.selectedIndex >= 0 ? (f.options[f.selectedIndex].label || f.value) : '';
+    else if (type === 'checkbox' || type === 'radio') value = f.checked ? 'checked' : 'not checked';
+    else value = f.value || '';
+    const ac = (f.getAttribute('autocomplete') || '').toLowerCase();
+    out.push({label: label.replace(/\\s+/g, ' ').trim().slice(0, 60),
+              value: String(value).slice(0, 80),
+              kind: tag === 'input' ? (type || 'text') : tag,
+              secret: type === 'password' || /cc-|one-time-code/.test(ac)});
+  }
+  return out;
+}"""
 
 # The page's text, one line per heading, paragraph, list item or standalone link, marked
 # "# " (heading), "- " (list item), "[link] " and "[button] ". With plain text the model could
@@ -475,6 +523,19 @@ class PlaywrightBrowser:
             raise self._closed(e) or AutomationError(f"Could not read the results: {e}") from e
         return [SearchResult(**r) for r in found[:limit]]
 
+    def form_fields(self, ref: str | None) -> list[FormField]:
+        page = self._current()
+        try:
+            if ref is None:
+                handle = page.evaluate_handle("() => document.activeElement")
+                el = handle.as_element()
+                found = el.evaluate(_FORM_FIELDS_JS) if el is not None else []
+            else:
+                found = self._locate(ref).first.evaluate(_FORM_FIELDS_JS)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not read the form: {e}") from e
+        return [FormField(**f) for f in found]
+
     # ------------------------------------------------------------ acting
     def click(self, ref: str) -> PageText:
         loc = self._locate(ref)
@@ -645,6 +706,17 @@ class FakeBrowser:
 
     def search_results(self, limit: int) -> list[SearchResult]:
         return self._cur().results[:limit]
+
+    def form_fields(self, ref: str | None) -> list[FormField]:
+        out = []
+        for r, p in self._cur().parts.items():
+            if not p.in_form or not (p.editable or p.tag == "select"):
+                continue
+            value = self.values.get(r, p.options[0] if p.tag == "select" and p.options else "")
+            kind = p.tag if p.tag in ("select", "textarea") else (p.type or "text")
+            out.append(FormField(label=p.label or p.name or r, value=value, kind=kind,
+                                 secret=p.type == "password" or "cc-" in p.autocomplete))
+        return out
 
     def click(self, ref: str) -> PageText:
         self.element(ref)

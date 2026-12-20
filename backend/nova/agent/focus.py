@@ -122,8 +122,9 @@ class PlanTracker:
     def next_step_text(self) -> str:
         now = self.now()
         if now is None or self.finished:
-            return ("All planned steps are done. If the task is complete, call finish now and "
-                    "put the answer or result in the summary.")
+            return ("All planned steps are done. If everything the user asked for is done, "
+                    "call finish and put the answer or result in the summary; if something is "
+                    "still missing, do that first.")
         step, tool = now
         return f"Do step {self.current + 1} now: {step}" + (f" (use {tool})." if tool else ".")
 
@@ -131,8 +132,12 @@ class PlanTracker:
 _TYPING_TOOLS = {"type_text", "press_keys", "save_file", "click_control", "set_control"}
 
 
+_FORM_TASK = re.compile(r"\b(fill(ing)? (in|out)|complete|submit)\b|\bform\b.*\b(send|submit)\b",
+                        re.I)
+
+
 def repair_plan(steps: list[str], tools: list[str], *, launches: dict[str, str],
-                asked_to_save: bool) -> tuple[list[str], list[str]]:
+                asked_to_save: bool, instruction: str = "") -> tuple[list[str], list[str]]:
     """Fix plan mistakes the real model made, before it acts on them.
 
     launches maps app keys the user asked to open to display names ({"notepad": "Notepad"}).
@@ -169,6 +174,19 @@ def repair_plan(steps: list[str], tools: list[str], *, launches: dict[str, str],
                 (i for i, (_, t) in enumerate(out) if t == "finish"), len(out))
             for key in sorted(launches):
                 out.insert(at, (f"Open {launches[key]}", "launch_app"))
+    # 4. A form to fill in and send needs its fields listed, filled and sent (a plan once
+    # stopped after listing the fields, and the model then rushed and sent an empty field).
+    if _FORM_TASK.search(instruction) and "form" in instruction.lower():
+        have = {t for _, t in out}
+        end = next((i for i, (_, t) in enumerate(out) if t == "finish"), len(out))
+        add = []
+        if "list_page_parts" not in have:
+            add.append(("List the form's fields", "list_page_parts"))
+        if not have & {"fill_web_field", "choose_web_option"}:
+            add.append(("Fill in every field the user gave", "fill_web_field"))
+        if "click_web" not in have and re.search(r"\b(send|submit)\b", instruction, re.I):
+            add.append(("Send the form", "click_web"))
+        out[end:end] = add
     if not out or out[-1][1] != "finish":
         out.append(("Tell the user the result", "finish"))
     return [s for s, _ in out], [t for _, t in out]

@@ -56,6 +56,8 @@ class ToolContext:
     saved: bool = False  # save_file succeeded in this task
     # Window where NOVA last pressed ctrl+a: typing or deleting there would replace everything.
     all_selected: int | None = None
+    # Forms NOVA already warned about (empty fields); a second click sends anyway.
+    warned_forms: set[str] = field(default_factory=set)
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(

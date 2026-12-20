@@ -42,7 +42,7 @@ def test_plan_tracker_follows_steps():
     t.record_success("list_windows")  # not in the plan: no change
     assert t.current == 2
     t.record_success("type_text")     # skipping ahead marks earlier steps done
-    assert t.finished and "call finish now" in t.next_step_text()
+    assert t.finished and "call finish" in t.next_step_text()
     assert "[done] 3. Open Notepad" in t.render() and "[NOW] 5. Tell the user" in t.render()
 
 
@@ -89,3 +89,15 @@ def test_exact_text_is_added_when_the_answer_leaves_some_out():
     full = "It says NOVA OCR CHECK 7 and The quick brown fox jumps over the lazy dog"
     assert _with_exact_text(ask, full, text) == full
     assert _with_exact_text("Open Notepad", "Done.", text) == "Done."
+
+
+def test_repair_plan_completes_a_form_plan():
+    from nova.agent.focus import repair_plan
+
+    ask = ("Open http://127.0.0.1:8765/form.html, fill in the contact form with name Test User, "
+           "and send it.")
+    _, tools = repair_plan(["Open", "Read", "List"],
+                           ["open_web_page", "read_web_page", "list_page_parts"],
+                           launches={}, asked_to_save=False, instruction=ask)
+    assert tools == ["open_web_page", "read_web_page", "list_page_parts", "fill_web_field",
+                     "click_web", "finish"]

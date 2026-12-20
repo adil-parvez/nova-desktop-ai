@@ -361,7 +361,7 @@ class AgentEngine:
                 plan["steps"], plan["tools"],
                 launches={k: APPS[k].display for k in
                           required_launches(rt.instruction, self.settings.allowed_apps)},
-                asked_to_save=_asked_to_save(rt.instruction))
+                asked_to_save=_asked_to_save(rt.instruction), instruction=rt.instruction)
         self.db.update_task(rt.id, plan=plan)
         await self.bus.publish("task.plan", {"task_id": rt.id, **plan})
         if not plan["steps"] and plan["clarification"]:

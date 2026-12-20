@@ -200,3 +200,14 @@ def test_a_line_around_one_field_means_that_field(browser, site):
     name_line = _ref(snap, "paragraph")  # the first paragraph holds the name field
     assert browser.element(name_line).label.startswith("Full name")
     assert browser.fill(name_line, "Test User") == "Test User"
+
+
+def test_form_fields_and_their_values(browser, site):
+    browser.open(site.url + "/form.html")
+    snap = browser.snapshot(3000).text
+    send = _ref(snap, "Send message")
+    fields = browser.form_fields(send)
+    assert [f.label for f in fields] == ["Full name", "Email", "Topic", "Message"]
+    assert [f.empty for f in fields] == [True, True, False, True]
+    browser.fill(_ref(snap, 'textbox "Message"'), "Hello")
+    assert browser.form_fields(send)[3].shown() == "Message = 'Hello'"

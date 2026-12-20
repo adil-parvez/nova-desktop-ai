@@ -39,11 +39,32 @@ async def test_fill_and_submit_form_asks_before_submitting(make_services):
 async def test_denied_submit_is_not_clicked(make_services):
     svc, _, _ = make_services([
         plan("Open", "Send"), act("open_web_page", url="shop.test"),
+        act("fill_web_field", ref="e1", text="Alice"),
         act("click_web", ref="e3"), finish("Could not send.", status="failed"),
     ], pages=_form_site())
     t = await run_to_end(svc, "Send the contact form on shop.test", approve=False)
     assert svc.browser.clicked == []
-    assert t.steps[1].status == "denied"
+    assert t.steps[2].status == "denied"
+
+
+async def test_empty_field_stops_the_first_send_and_the_report_shows_real_values(make_services):
+    """Regression: the real model sent a form with the message empty and said it was in."""
+    site = _form_site()
+    site["shop.test"].parts["e4"] = WebElement(ref="e4", tag="textarea", label="Message",
+                                               editable=True, in_form=True)
+    svc, _, _ = make_services([
+        plan("Open", "Fill", "Send"), act("open_web_page", url="shop.test"),
+        act("fill_web_field", ref="e1", text="Alice"),
+        act("click_web", ref="e3"),                       # refused: Message is empty
+        act("fill_web_field", ref="e4", text="Hello"),
+        act("click_web", ref="e3"), finish("Sent."),
+    ], pages=site)
+    t = await run_to_end(svc, "Fill in the form on shop.test as Alice with message Hello and "
+                              "send it", approve=True)
+    assert [s.status for s in t.steps][2:] == ["blocked", "done", "done"]
+    assert "still empty: Message" in t.steps[2].result
+    assert svc.browser.clicked == ["e3"]
+    assert "sent with: Full name = 'Alice'; Topic = 'Sales'; Message = 'Hello'" in t.steps[4].result
 
 
 async def test_password_is_never_typed_and_user_is_asked(make_services):

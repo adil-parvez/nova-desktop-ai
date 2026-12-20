@@ -78,8 +78,13 @@ async def test_web_tools_need_a_page_opened_in_this_task(ctx):
 async def test_click_policy(ctx):
     await _open(ctx)
     assert (await risk(ctx, "click_web", ref="e4")).risk == Risk.SAFE
+    # Empty fields: the first click is refused with their names, the second asks the user
+    # and shows every value (the real model once sent a form with the message empty).
     r = await risk(ctx, "click_web", ref="e3")
-    assert r.risk == Risk.CONFIRM and "submits a form" in r.description
+    assert r.risk == Risk.DENY and "still empty: Full name" in r.deny_reason
+    r = await risk(ctx, "click_web", ref="e3")
+    assert r.risk == Risk.CONFIRM and "submits the form with: Full name = (empty)" in r.description
+    assert "Password = (hidden)" in r.description and "Topic = 'Sales'" in r.description
     r = await risk(ctx, "click_web", ref="e6")
     assert r.risk == Risk.CONFIRM and "Buy now" in r.description
     r = await risk(ctx, "click_web", ref="e5")

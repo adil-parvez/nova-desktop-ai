@@ -75,6 +75,13 @@ async def _element(ctx: ToolContext, ref: str):
     return await ctx.web(ctx.browser.element, ref)
 
 
+async def _page_url(ctx: ToolContext) -> str:
+    try:
+        return (await ctx.web(ctx.browser.read, 1)).url
+    except AutomationError:
+        return ""
+
+
 async def page_view(ctx: ToolContext, lead: str) -> str:
     """The page's parts after an action, so the model needs no extra step to look."""
     budget = ctx.settings.browser.snapshot_char_budget
@@ -132,7 +139,17 @@ class ClickWeb(Tool):
             return Assessment(risk=Risk.CONFIRM, description=(
                 f"{desc}. It downloads a file into {ctx.folders.approved[0]}"))
         if el.is_submit:
-            return Assessment(risk=Risk.CONFIRM, description=f"{desc}. It submits a form")
+            fields = await ctx.web(ctx.browser.form_fields, a.ref)
+            empty = [f.label for f in fields if f.empty]
+            key = f"{await _page_url(ctx)}#{a.ref}"
+            if empty and key not in ctx.warned_forms:
+                ctx.warned_forms.add(key)
+                return _deny(desc, "Not sent yet: these fields are still empty: "
+                                   + ", ".join(empty) + ". Fill them with fill_web_field "
+                                   "first. If they should stay empty, click again.")
+            shown = "; ".join(f.shown() for f in fields)
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"{desc}. It submits the form" + (f" with: {shown}" if shown else "")))
         if _SENSITIVE_CLICK.search(el.words()):
             return Assessment(risk=Risk.CONFIRM, description=(
                 f"{desc}. It may send, buy, sign in or change something"))
@@ -145,12 +162,18 @@ class ClickWeb(Tool):
         downloads = el.download or bool(el.href and _DOWNLOAD_EXT.search(el.href))
         await ctx.web(ctx.browser.set_download_dir,
                       ctx.folders.approved[0] if downloads and ctx.folders.approved else None)
+        sent = ""
+        if el.is_submit:
+            # Report what was really sent, so the summary is not built from what the model
+            # believes it typed.
+            fields = await ctx.web(ctx.browser.form_fields, a.ref)
+            sent = " The form was sent with: " + "; ".join(f.shown() for f in fields) + "."
         try:
             await ctx.web(ctx.browser.click, a.ref)
         finally:
             if downloads:
                 await ctx.web(ctx.browser.set_download_dir, None)
-        return ToolResult(ok=True, message=await page_view(ctx, f"Clicked {a.ref}."))
+        return ToolResult(ok=True, message=await page_view(ctx, f"Clicked {a.ref}.{sent}"))
 
 
 def _matching_option(options: list[str], text: str) -> str | None:
