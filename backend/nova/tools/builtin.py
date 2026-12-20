@@ -43,6 +43,17 @@ def _is_browser(title: str) -> bool:
     return any(APPS[k].matches(title) for k in ("chrome", "edge"))
 
 
+_USE_WEB_TOOLS = ("This is a web page in NOVA's browser. Use the web tools (list_page_parts, "
+                  "click_web, fill_web_field, press_web_key, scroll_web). To copy text from a "
+                  "web page, read it with read_web_page, then type it with type_text into "
+                  "the other window. Do not use the clipboard.")
+
+
+def _in_nova_browser(ctx: ToolContext, fg) -> bool:
+    """Keys and typing in NOVA's browser window skip the web tools' safety checks."""
+    return ctx.web_page_opened and fg is not None and _is_browser(fg.title)
+
+
 _URLISH = re.compile(r"^\s*(https?://)?([a-z0-9-]+\.)+[a-z]{2,}(/\S*)?\s*$", re.I)
 
 
@@ -91,6 +102,9 @@ async def _foreign_window(ctx: ToolContext):
 
 
 # ---------------------------------------------------------------- apps
+_EXPLORER_ASKED = re.compile(r"\b(file )?explorer\b", re.I)
+
+
 class LaunchApp(Tool):
     name = "launch_app"
     summary = "Open an allowed application: notepad, calculator, chrome, edge, explorer."
@@ -111,6 +125,13 @@ class LaunchApp(Tool):
             # user's normal Chrome first, which then sat in front of later tasks.
             return _deny(self.describe(a), "Do not launch a browser for a website. "
                                            "open_web_page opens it in NOVA's own browser.")
+        if spec.key == "explorer" and not _EXPLORER_ASKED.search(ctx.instruction):
+            # Found on a real PC: asked to make a folder and move files, the model opened
+            # File Explorer and got lost clicking around. The file tools do it exactly and
+            # keep the approved-folder and confirmation checks.
+            return _deny(self.describe(a), "Use the file tools (list_folder, create_folder, "
+                                           "copy_files, move_files, rename_file, delete_files) "
+                                           "for files and folders, not File Explorer.")
         return Assessment(risk=Risk.SAFE, description=f"Open {spec.display}")
 
     async def run(self, a, ctx):
@@ -223,6 +244,8 @@ class TypeText(Tool):
             return _deny(self.describe(a),
                          "A file dialog is open. Use save_file to choose where to save.")
         fg = await ctx.auto(ctx.computer.apps.foreground)
+        if _in_nova_browser(ctx, fg):
+            return _deny(self.describe(a), _USE_WEB_TOOLS)
         if fg is not None and _is_browser(fg.title) and _looks_like_url(a.text):
             return _deny(self.describe(a), "Do not type web addresses into a browser window. "
                                            "Use open_web_page.")
@@ -233,12 +256,16 @@ class TypeText(Tool):
         if foreign is not None:
             return Assessment(risk=Risk.CONFIRM, description=(
                 f"{self.describe(a)} into '{foreign.title}', a window NOVA did not open"))
+        if fg is not None and await _would_replace_all(ctx, fg.handle):
+            return Assessment(risk=Risk.CONFIRM, description=(
+                f"Replace all the text in '{fg.title}' with \"{_preview(a.text)}\""))
         return Assessment(risk=Risk.SAFE, description=self.describe(a))
 
     async def run(self, a, ctx):
         fg = await ctx.auto(ctx.computer.apps.foreground)
         if fg is None:
             return ToolResult(ok=False, message="No window is in front to type into.")
+        ctx.all_selected = None
         timeout = max(ctx.settings.agent.action_timeout_s, len(a.text) * 0.05 + 10)
         await ctx.auto(ctx.computer.input.type_text, a.text, ctx.cancel, timeout_s=timeout)
         try:
@@ -259,9 +286,27 @@ class TypeText(Tool):
             return ToolResult(ok=True, verified=False, message=(
                 f"Typed {len(a.text)} characters into '{fg.title}', but this window's text "
                 "cannot be read back to check it."))
+        # Never suggest select-all-and-retype here: on a real PC that erased the user's
+        # earlier text after Notepad autocorrected one word.
         return ToolResult(ok=False, verified=False, message=(
-            f"The text in '{fg.title}' does not match what was meant to be typed. Do not save. "
-            "Select all with ctrl+a, then type the text again."))
+            f"The text in '{fg.title}' does not match what was meant to be typed. Do not save, "
+            "and do not select, delete or retype anything. Use read_window to see what is "
+            "there, then finish with status need_user and tell the user what you found."))
+
+
+def _preview(text: str) -> str:
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+async def _would_replace_all(ctx: ToolContext, handle: int) -> bool:
+    """True after ctrl+a in this window when it holds text that would be lost."""
+    if ctx.all_selected != handle:
+        return False
+    try:
+        text = await ctx.auto(ctx.computer.reader.window_text, handle, 2000)
+    except AutomationError:
+        return True  # cannot tell; ask rather than risk losing text
+    return bool(text.strip())
 
 
 _OCR_BELOW_CHARS = 20
@@ -338,6 +383,13 @@ class PressKeys(Tool):
             return _deny(self.describe(a), BLOCKED_SHORTCUTS[combo])
         if await _dialog_in_front(ctx) and combo not in ("esc", "escape"):
             return _deny(self.describe(a), "A file dialog is open. Use save_file, or press esc.")
+        if _in_nova_browser(ctx, await ctx.auto(ctx.computer.apps.foreground)):
+            return _deny(self.describe(a), _USE_WEB_TOOLS)
+        if combo in ("backspace", "delete", "ctrl+x"):
+            fg = await ctx.auto(ctx.computer.apps.foreground)
+            if fg is not None and await _would_replace_all(ctx, fg.handle):
+                return Assessment(risk=Risk.CONFIRM,
+                                  description=f"Delete all the text in '{fg.title}'")
         if combo in SAFE_SHORTCUTS:
             foreign = await _foreign_window(ctx)
             if foreign is not None and combo not in NAVIGATION_KEYS:
@@ -350,6 +402,11 @@ class PressKeys(Tool):
     async def run(self, a, ctx):
         before = await ctx.auto(ctx.computer.apps.foreground)
         await ctx.auto(ctx.computer.input.press_keys, a.keys)
+        combo = normalise_combo(a.keys)
+        if combo == "ctrl+a":
+            ctx.all_selected = before.handle if before is not None else None
+        elif combo != "ctrl+c":
+            ctx.all_selected = None
         if before is not None and normalise_combo(a.keys) in ("ctrl+a", "backspace", "delete",
                                                                 "ctrl+x", "ctrl+z"):
             ctx.typed = {t for t in ctx.typed if t[0] != before.handle}
@@ -464,6 +521,8 @@ class ClickAt(Tool):
         return f"{kind} at screen position ({a.x}, {a.y})"
 
     async def assess(self, a, ctx):
+        if _in_nova_browser(ctx, await ctx.auto(ctx.computer.apps.foreground)):
+            return _deny(self.describe(a), _USE_WEB_TOOLS)
         # Coordinate clicks cannot be checked semantically, so the user confirms them.
         return Assessment(risk=Risk.CONFIRM, description=self.describe(a))
 

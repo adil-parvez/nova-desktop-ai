@@ -345,6 +345,17 @@ class SearchWeb(Tool):
         url = search_url(ctx.settings.browser.search_url, a.query)
         await ctx.web(ctx.browser.open, url)
         ctx.web_page_opened = True
+        results = await ctx.web(ctx.browser.search_results, 10)
+        if results:
+            lines = []
+            for i, r in enumerate(results, 1):
+                lines.append(f"{i}. {r.title}\n   {r.url}")
+                if r.snippet:
+                    lines.append(f"   {r.snippet}")
+            return ToolResult(ok=True, message=(
+                f"Search results for \"{a.query}\", in order (the line after each number is "
+                "the result's title):\n" + "\n".join(lines) +
+                "\nTo open a result, use open_web_page with its address."))
         page = await ctx.web(ctx.browser.read, ctx.settings.agent.observation_char_budget)
         return ToolResult(ok=True, message=(
             f"Search results for \"{a.query}\" ({page.url}):\n{page.text}\n"

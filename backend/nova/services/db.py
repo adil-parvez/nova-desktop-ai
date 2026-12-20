@@ -26,7 +26,7 @@ from sqlalchemy.orm import (
     sessionmaker,
 )
 
-from nova.config import AppSettings
+from nova.config import AppSettings, upgrade_settings
 
 
 def utcnow() -> datetime:
@@ -120,7 +120,7 @@ class Database:
             if row is None:
                 return AppSettings()
             try:
-                return AppSettings.model_validate(json.loads(row.value))
+                return AppSettings.model_validate(upgrade_settings(json.loads(row.value)))
             except Exception:
                 # Corrupt or outdated settings must never stop the app from starting.
                 return AppSettings()
@@ -185,6 +185,16 @@ class Database:
                 return
             row.status, row.result, row.screenshot = status, result, screenshot
             row.finished_at = utcnow()
+
+    def close_running_steps(self, task_id: str, status: str) -> list[int]:
+        """Steps still running or waiting for approval when a task stops get a final status."""
+        with self.session() as s, s.begin():
+            open_states = ("running", "awaiting_approval")
+            rows = list(s.scalars(select(StepRow).where(StepRow.task_id == task_id,
+                                                        StepRow.status.in_(open_states))))
+            for r in rows:
+                r.status, r.finished_at = status, utcnow()
+            return [r.id for r in rows]
 
     def get_task(self, task_id: str) -> TaskRow | None:
         with self.session() as s:

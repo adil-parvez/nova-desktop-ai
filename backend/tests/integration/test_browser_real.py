@@ -154,3 +154,12 @@ def test_keys_outside_the_list_are_refused(browser, site):
     browser.open(site.url + "/")
     with pytest.raises(AutomationError, match="not allowed"):
         browser.press("Control+W")
+
+
+def test_search_results_are_read_in_order_without_ads(browser, site):
+    browser.open(site.url + "/search.html?q=python")
+    results = browser.search_results(10)
+    assert [r.title for r in results] == ["Welcome to Python.org", "Python 3 documentation",
+                                          "Python (programming language) - Wikipedia"]
+    assert results[0].url == "https://www.python.org/"  # DuckDuckGo's redirect unwrapped
+    assert results[1].snippet.startswith("Welcome! This is the official documentation")

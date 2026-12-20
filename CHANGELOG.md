@@ -9,6 +9,19 @@
 - Package 4, file management in approved folders: `list_folder`, `create_folder`, `copy_files`, `move_files`, `rename_file`, `delete_files`. Deleting always asks and moves items to the Recycle Bin; replacing a file, moving folders and changing more than 5 items at once ask once with the full list; approved folders themselves can't be moved, renamed or deleted.
 - Package 2, better screen and window understanding: `read_window` falls back to Windows' built-in offline OCR (Windows.Media.Ocr) when a window has little or no accessible text, and says so; control lists show states (on/off, open/closed, selected, value); new `set_control` tool toggles, expands, collapses or selects a control; controls are scrolled into view before use; `click_control` and `click_at` compare the window before and after and tell the model when nothing changed.
 
+### Fixed after PC test round 1
+- **Safety, data loss:** when typed text did not match (Notepad had autocorrected "harbour" to "harbor"), NOVA told the model to select all and type again, which erased the text already there. Now NOVA never suggests that; adding to existing text sets old plus new text in one go and checks it (autocorrect can't touch it), and puts the old text back if anything goes wrong. Typing or deleting after Ctrl+A in a window with text asks first ("Replace all the text in ...").
+- **Privacy:** passwords, PINs, codes and card numbers written in an instruction are hidden ("[hidden]", "[card number hidden]") before the instruction is stored, logged, shown or sent to the model, and the same values are hidden in steps, approvals, the audit log and the summary (they had been stored and repeated in the summary).
+- The AI now sees the latest result in full (page part lists were cut at 600 characters, which hid the form's Send button).
+- A stopped task's running or waiting step is marked stopped instead of showing "Running".
+- Saving waits for Notepad's Save dialog to be ready and checks the file name went in (3 of 5 saves had failed on the PC).
+- File and folder tasks use the file tools: File Explorer opens only when the user asks for it (the model had got lost clicking in Explorer).
+- Keys, typing and coordinate clicks are refused in NOVA's browser window, with a pointer to the web tools and to `read_web_page` then `type_text` for copying text (the model had tried Ctrl+A there).
+- Web search results are read from the page structure as a numbered list of titles, links and snippets, skipping ads (plain text started with DuckDuckGo's region list, and a snippet was taken for a title).
+- Reply limit raised from 400 to 1000 tokens, with short thought/expect fields (at least 12 replies had been cut off and retried, 20-70 s each). Saved settings with the old 400 are upgraded.
+- The model is told to give asked-for text in full and word for word.
+- The search engine chosen in Settings now takes effect (the browser section was not applied when saving).
+
 ## 0.1.0 (2026-12-19): Phase 1 MVP, accepted
 
 ### Added

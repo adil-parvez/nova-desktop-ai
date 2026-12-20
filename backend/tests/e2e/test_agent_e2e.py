@@ -233,6 +233,7 @@ async def test_stop_while_waiting_for_approval(make_services):
     await svc.engine.stop()
     assert svc.db.get_task(rt.id).status == "cancelled" and not svc.approvals.pending()
     assert not any(e.startswith("click ") for e in fc.log)
+    assert [s.status for s in svc.db.get_task(rt.id).steps] == ["cancelled"]
 
 
 async def test_stop_during_typing(make_services):
@@ -259,6 +260,8 @@ async def test_stop_during_typing(make_services):
     await svc.engine.stop()
     await asyncio.sleep(0.2)
     assert svc.db.get_task(rt.id).status == "cancelled"
+    typing = [s for s in svc.db.get_task(rt.id).steps if s.tool == "type_text"]
+    assert typing and typing[0].status == "cancelled"  # no step is left showing "Running"
     notepad = next(w for w in fc.windows if w.app == "notepad")
     assert len(notepad.text) < 4000
 
@@ -371,7 +374,7 @@ async def test_stalled_model_reply_is_retried_once(make_services):
                                   AIError("The AI model took too long to answer."), finish()])
     t = await run_to_end(svc, "Open Notepad")
     assert t.status == "completed"
-    assert all(c.get("num_predict") == 400 for c in prov.calls)
+    assert all(c.get("num_predict") == 1000 for c in prov.calls)
 
 
 async def test_same_text_is_not_typed_twice(make_services, approved):

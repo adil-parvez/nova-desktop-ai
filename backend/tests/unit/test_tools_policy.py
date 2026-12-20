@@ -242,3 +242,55 @@ def test_api_times_carry_the_time_zone():
 
     assert _iso(datetime(2026, 12, 19, 11, 23)) == "2026-12-19T11:23:00+00:00"
     assert _iso(None) is None
+
+
+async def test_select_all_then_type_or_delete_asks_first(ctx):
+    w = await ctx.auto(ctx.fc.launch, "notepad", 5)
+    ctx.opened_windows.add(w.handle)
+    t, a = reg.parse("press_keys", {"keys": ["ctrl", "a"]})
+    await t.run(a, ctx)
+    # Empty window: nothing to lose.
+    assert (await risk(ctx, "type_text", text="hi")).risk == Risk.SAFE
+    ctx.fc.windows[-1].text = "Start. The harbour is calm."
+    r = await risk(ctx, "type_text", text="hi")
+    assert r.risk == Risk.CONFIRM and "Replace all the text" in r.description
+    assert (await risk(ctx, "press_keys", keys=["backspace"])).risk == Risk.CONFIRM
+    t, a = reg.parse("press_keys", {"keys": ["end"]})
+    await t.run(a, ctx)  # moving the caret clears the selection
+    assert (await risk(ctx, "type_text", text="hi")).risk == Risk.SAFE
+
+
+async def test_typing_mismatch_never_suggests_select_all(ctx):
+    w = await ctx.auto(ctx.fc.launch, "notepad", 5)
+    ctx.opened_windows.add(w.handle)
+    win = ctx.fc.windows[-1]
+    original = ctx.fc.type_text
+
+    def autocorrect(text, cancel):
+        original(text.replace("harbour", "harbor"), cancel)
+    ctx.fc.type_text = autocorrect  # like Notepad's autocorrect on a real PC
+    t, a = reg.parse("type_text", {"text": "The harbour is calm."})
+    res = await t.run(a, ctx)
+    assert not res.ok and "ctrl+a" not in res.message and "need_user" in res.message
+    assert "harbor" in win.text
+
+
+async def test_file_explorer_only_when_asked(ctx):
+    ctx.instruction = "Create a folder Reports and move the PDFs into it"
+    r = await risk(ctx, "launch_app", app="explorer")
+    assert r.risk == Risk.DENY and "move_files" in r.deny_reason
+    ctx.instruction = "Open File Explorer"
+    assert (await risk(ctx, "launch_app", app="explorer")).risk == Risk.SAFE
+
+
+async def test_no_keys_or_typing_in_novas_browser(ctx):
+    w = await ctx.auto(ctx.fc.launch, "chrome", 5)
+    ctx.opened_windows.add(w.handle)
+    ctx.web_page_opened = True
+    for tool, args in [("press_keys", {"keys": ["ctrl", "a"]}), ("type_text", {"text": "x"}),
+                       ("click_at", {"x": 5, "y": 5})]:
+        r = await risk(ctx, tool, **args)
+        assert r.risk == Risk.DENY and "read_web_page" in r.deny_reason, tool
+    await ctx.auto(ctx.fc.launch, "notepad", 5)  # another window in front: allowed again
+    ctx.opened_windows.add(ctx.fc.windows[-1].handle)
+    assert (await risk(ctx, "type_text", text="x")).risk == Risk.SAFE

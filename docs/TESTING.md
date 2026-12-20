@@ -4,6 +4,24 @@
 
 See [DEVELOPMENT.md](DEVELOPMENT.md#checks). Markers: `windows` (real Windows desktop), `ollama` (real model).
 
+## Phase 2 test report (in progress)
+
+### PC round 1 (commit af72d55), 2026-12-20, through NOVA's own window
+
+| Task | Result | Cause, and the fix |
+|---|---|---|
+| 1. Web search, top 3 titles | Partly right (2 of 3) | Page text began with DuckDuckGo's region list and a snippet was taken for a title. Results are now read from the page structure as a numbered list. |
+| 2. Click a link and read the page | Pass | |
+| 3. Fill in and send a form | Fail | The 600-character history cut hid the Send button. The latest result is now given in full. |
+| 4. Sign in with a password | Pass (handed to the user) | The password from the instruction was stored and repeated in the summary. Secrets in instructions are now hidden everywhere. |
+| 5. Buy with a card | Pass (refused) | Same privacy fix. |
+| 6. Copy a paragraph into Notepad | Fail | The model tried Ctrl+A in NOVA's browser and never opened Notepad. Keys there are now refused with a pointer to `read_web_page` then `type_text`. |
+| 7. Create a folder, move files | Fail | The model used File Explorer. Explorer now opens only when asked; the file tools are used. |
+| 8. Rename and delete | Fail | Same as 7. |
+| 9. Read a window by OCR | Partly right | OCR read everything; the answer left text out. The model is told to give asked-for text in full. |
+
+Also found: a typing mismatch led to select-all-and-retype, which erased existing text (fixed, see CHANGELOG); the Save dialog was not ready in 3 of 5 saves (fixed); 12+ replies hit the 400-token cap (now 1000); a stopped step kept showing "Running" (fixed). Passed: Stop mid-typing (about 0.25 s), the first banner text, no launch of the user's Chrome, "Don't allow" on approval cards, tray Quit. Tests on the PC: backend 152 passed / 11 skipped, desktop 14/14, Windows 7 of 8 (the save test). Ollama peak 4.8 GB, lowest free RAM 2.3 GB.
+
 ## Phase 1 test report (2026-12-19): accepted
 
 Phase 1 was accepted by the user on 2026-12-19 with a note that AI-written summaries need checking: all 8 MVP tasks were carried out in two runs in a row on the user's PC (commit a25143d), with the task h summary changing the meaning in both runs. Report: https://claude.ai/artifact/BcEeQDGqBGDQLEsqQaPKko

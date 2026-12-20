@@ -162,6 +162,20 @@ def _same_text(seen: str | None, wanted: str) -> bool:
     return norm(seen) == norm(wanted)
 
 
+def _caret_at_end(editor) -> bool:
+    """True when nothing is selected and the caret is after the last character."""
+    try:
+        tp = editor.iface_text
+        sel = tp.GetSelection()
+        if sel.Length != 1:
+            return False
+        rng, doc = sel.GetElement(0), tp.DocumentRange
+        # TextPatternRangeEndpoint: Start = 0, End = 1.
+        return rng.CompareEndpoints(0, doc, 1) == 0 and rng.CompareEndpoints(1, doc, 1) == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _caret_to_end(editor) -> None:
     """Put the caret after the last character, so further typing appends.
 
@@ -422,7 +436,8 @@ class WindowsComputer:
         # Setting the text through UI Automation and one-letter-at-a-time typing were
         # exact every time. So: when the focused editor is empty (or all its text is
         # selected, so typing would replace it anyway) set the text directly and check it,
-        # correcting it ourselves if needed. Otherwise type one letter at a time.
+        # correcting it ourselves if needed. When the caret is at the end of existing text,
+        # set old + new text the same way. Otherwise type one letter at a time.
         text = text.replace("\r\n", "\n")
         if cancel.is_set():
             raise Cancelled()
@@ -448,6 +463,27 @@ class WindowsComputer:
                         _caret_to_end(editor)
                         return
                 raise AutomationError("The text could not be entered correctly in this window.")
+            if before is not None and _caret_at_end(editor):
+                # Adding to existing text: set the old text plus the new text in one go.
+                # Exact, and Notepad's autocorrect (which turned "harbour" into "harbor"
+                # on a real PC) does not touch it. If the result is wrong, the old text is
+                # put back before anything else happens, so nothing is ever lost.
+                old = before.replace("\r\n", "\n")
+                wanted = old + text
+                try:
+                    editor.iface_value.SetValue(wanted.replace("\n", "\r\n"))
+                    time.sleep(0.2)
+                    if _same_text(_editor_value(editor), wanted):
+                        _caret_to_end(editor)
+                        return
+                    editor.iface_value.SetValue(before)
+                    time.sleep(0.2)
+                except Exception:  # noqa: BLE001
+                    pass
+                if not _same_text(_editor_value(editor), old):
+                    raise AutomationError("The text in this window changed unexpectedly while "
+                                          "typing. Check it before doing anything else.")
+                _caret_to_end(editor)
         self._type_letters(text, cancel)
 
     def _type_letters(self, text: str, cancel: threading.Event) -> None:
@@ -692,12 +728,42 @@ class WindowsComputer:
         if dialog is None:
             raise AutomationError("The Save As dialog did not appear, so nothing was saved.")
         dlg = self._wrapper(dialog.handle)
-        edits = [e for e in dlg.descendants(control_type="Edit")
-                 if (e.element_info.name or "").lower().startswith("file name")]
-        if not edits:
-            raise AutomationError("Could not find the File name box in the Save dialog.")
-        edits[0].set_edit_text(path)
-        send_keys("{ENTER}")
+        # The dialog window appears before its controls are ready: on a real PC the File
+        # name box was missing in 3 of 5 saves when looked for at once. Wait for it, and
+        # check that the path really went in before pressing Save.
+        box = None
+        deadline = time.monotonic() + max(8.0, min(timeout_s, 15.0))
+        while time.monotonic() < deadline:
+            try:
+                edits = [e for e in dlg.descendants(control_type="Edit")
+                         if (e.element_info.name or "").lower().startswith("file name")]
+            except Exception:  # noqa: BLE001 - dialog still building
+                edits = []
+            if edits:
+                box = edits[0]
+                try:
+                    box.set_edit_text(path)
+                except Exception:  # noqa: BLE001
+                    try:
+                        box.iface_value.SetValue(path)
+                    except Exception:  # noqa: BLE001
+                        pass
+                time.sleep(0.2)
+                if _same_text(_editor_value(box), path):
+                    break
+            box = None
+            time.sleep(0.3)
+        if box is None:
+            raise AutomationError("Could not find the File name box in the Save dialog, so "
+                                  "nothing was saved.")
+        try:
+            dlg.set_focus()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            dlg.child_window(auto_id="1", control_type="Button").invoke()  # the Save button
+        except Exception:  # noqa: BLE001
+            send_keys("{ENTER}")
         # If Windows asks to replace an existing file, our policy already got the user's
         # approval for overwriting, so confirm with Yes.
         time.sleep(0.5)

@@ -30,6 +30,10 @@
 | Web pages (Phase 2): clicking a form's submit button, buttons or links named like submit, send, publish, post, buy, pay, order, checkout, sign in, sign up, register, subscribe, delete, confirm, transfer, donate, upload, share, book; any form button on a page with password, code or card fields; Enter inside a form; and downloads need approval. Downloads go only to the first approved folder, and only for that approved click | `tools/web.py` |
 | NOVA never types into password, one-time-code or card fields (by type, autocomplete, name, label or placeholder), never types text that is a valid card number, and never solves CAPTCHAs. Pages with such fields or a human check get a note telling the model to hand that step to the user (`need_user`) | `tools/web.py`, `browser/controller.py` |
 | Website sign-ins: the user signs in by hand in NOVA's own browser profile; NOVA never reads saved passwords | `browser/controller.py` |
+| Passwords, PINs, codes and card numbers written in an instruction are hidden before it is stored, logged, shown or sent to the model; the same values are hidden in steps, approvals, the audit log and the summary | `security/redact.py`, engine |
+| Typing or deleting after Ctrl+A in a window that has text needs approval ("Replace all the text"); a typing mismatch never leads to select-all-and-retype; adding text to existing text puts the old text back if the result is wrong | `TypeText`, `PressKeys`, `windows.py` |
+| In NOVA's browser window, keys, typing and coordinate clicks are refused, so web actions always go through the web tools' checks | `TypeText`, `PressKeys`, `ClickAt` |
+| File Explorer opens only when the user asks for it; file work goes through the checked file tools | `LaunchApp` |
 | Audit log of every proposed action, approval, result and setting change | `audit_log` table, `/api/audit` |
 
 ## Not yet covered

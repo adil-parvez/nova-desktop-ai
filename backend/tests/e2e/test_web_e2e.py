@@ -56,3 +56,22 @@ async def test_password_is_never_typed_and_user_is_asked(make_services):
     assert t.status == "needs_user"
     assert t.steps[1].status == "blocked" and "never types passwords" in t.steps[1].result
     assert svc.browser.values == {}
+
+
+async def test_password_and_card_in_instruction_are_never_stored(make_services):
+    svc, _, prov = make_services([
+        plan("Open", "Sign in"), act("open_web_page", url="login.test"),
+        act("fill_web_field", ref="e1", text="Sup3rSecret"),
+        finish("Use Sup3rSecret and card 4242424242424242 yourself.", status="need_user"),
+    ], pages=_form_site())
+    t = await run_to_end(svc, "Sign in to login.test with password Sup3rSecret and pay with "
+                              "card 4242 4242 4242 4242", approve=True)
+    stored = [t.instruction, t.summary or "", t.error or ""]
+    for s in t.steps:
+        stored += [str(s.args), s.reason or "", s.result or ""]
+    stored += [str(a.detail) for a in svc.db.audit_entries()]
+    stored += [m.content for call in prov.calls for m in call["messages"]]
+    joined = "\n".join(stored)
+    assert "Sup3rSecret" not in joined
+    assert "4242 4242 4242 4242" not in joined and "4242424242424242" not in joined
+    assert "[hidden]" in t.instruction and "[card number hidden]" in t.instruction

@@ -75,6 +75,12 @@ class PageSignals(BaseModel):
                 "finish with status need_user and ask the user to do it in NOVA's browser.")
 
 
+class SearchResult(BaseModel):
+    title: str
+    url: str
+    snippet: str = ""
+
+
 class TabInfo(BaseModel):
     index: int
     title: str
@@ -89,6 +95,7 @@ class BrowserController(Protocol):
     def element(self, ref: str) -> WebElement: ...
     def focused(self) -> WebElement | None: ...
     def signals(self) -> PageSignals: ...
+    def search_results(self, limit: int) -> list[SearchResult]: ...
     def click(self, ref: str) -> PageText: ...
     def fill(self, ref: str, text: str) -> str: ...
     def choose(self, ref: str, option: str) -> str: ...
@@ -180,6 +187,39 @@ _ELEMENT_JS = """e => {
     is_submit: submitBtn, editable,
     options: tag === 'select' ? Array.from(e.options).map(o => o.label || o.text) : [],
   };
+}"""
+
+# Result titles, links and snippets from a search results page. Plain page text starts with
+# menus (DuckDuckGo lists every region first), and on a real PC the model took a snippet for
+# a title, so results are read from the page structure instead.
+_RESULTS_JS = """() => {
+  const vis = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const out = [], seen = new Set();
+  const add = (a, snip) => {
+    if (!a || !vis(a)) return;
+    let href = a.href || '';
+    try { const t = new URL(href).searchParams.get('uddg'); if (t) href = t; } catch (e) {}
+    const heading = a.querySelector('h2, h3, .title');
+    const title = clean(heading ? heading.innerText : a.innerText);
+    if (!title || !/^https?:/i.test(href) || seen.has(href)) return;
+    seen.add(href);
+    out.push({title: title.slice(0, 200), url: href,
+              snippet: clean(snip ? snip.innerText : '').slice(0, 300)});
+  };
+  document.querySelectorAll('.result:not(.result--ad)').forEach(r =>
+    add(r.querySelector('a.result__a'), r.querySelector('.result__snippet')));       // DuckDuckGo
+  document.querySelectorAll('li.b_algo').forEach(r =>
+    add(r.querySelector('h2 a'), r.querySelector('.b_caption p, p')));               // Bing
+  document.querySelectorAll('#results .snippet[data-type="web"]').forEach(r =>
+    add(r.querySelector('a'), r.querySelector('.snippet-description, .generic-snippet')));  // Brave
+  document.querySelectorAll('#search a h3').forEach(h => {                           // Google
+    const a = h.closest('a'), box = a && a.closest('div.g, div[data-hveid]');
+    add(a, box && box.querySelector('.VwiC3b, [data-sncf]'));
+  });
+  if (!out.length) document.querySelectorAll('main h2 a, main h3 a, h2 > a, h3 > a')
+    .forEach(a => add(a, null));
+  return out;
 }"""
 
 _SIGNALS_JS = """() => {
@@ -373,6 +413,14 @@ class PlaywrightBrowser:
         except Exception as e:  # noqa: BLE001
             raise self._closed(e) or AutomationError(f"Could not check the page: {e}") from e
 
+    def search_results(self, limit: int) -> list[SearchResult]:
+        page = self._current()
+        try:
+            found = page.evaluate(_RESULTS_JS)
+        except Exception as e:  # noqa: BLE001
+            raise self._closed(e) or AutomationError(f"Could not read the results: {e}") from e
+        return [SearchResult(**r) for r in found[:limit]]
+
     # ------------------------------------------------------------ acting
     def click(self, ref: str) -> PageText:
         loc = self._locate(ref)
@@ -478,6 +526,7 @@ class FakePage(BaseModel):
     text: str = ""
     parts: dict[str, WebElement] = {}
     signals: PageSignals = PageSignals()
+    results: list[SearchResult] = []
     # ref -> host to go to when clicked
     links: dict[str, str] = {}
 
@@ -533,6 +582,9 @@ class FakeBrowser:
 
     def signals(self) -> PageSignals:
         return self._cur().signals
+
+    def search_results(self, limit: int) -> list[SearchResult]:
+        return self._cur().results[:limit]
 
     def click(self, ref: str) -> PageText:
         self.element(ref)

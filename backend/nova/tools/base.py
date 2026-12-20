@@ -54,6 +54,8 @@ class ToolContext:
     launched_apps: set[str] = field(default_factory=set)  # app keys launch_app succeeded for
     typed: set[tuple[int, str]] = field(default_factory=set)  # (window, text) typed and verified
     saved: bool = False  # save_file succeeded in this task
+    # Window where NOVA last pressed ctrl+a: typing or deleting there would replace everything.
+    all_selected: int | None = None
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(
@@ -135,9 +137,13 @@ class ToolRegistry:
         return {
             "type": "object",
             "properties": {
-                "thought": {"type": "string", "description": "One short sentence of reasoning."},
+                # Length caps: on a real PC long "thought" text made replies hit the token
+                # limit and get retried (20-70 s each).
+                "thought": {"type": "string", "maxLength": 240,
+                            "description": "One short sentence of reasoning."},
                 "action": {"anyOf": variants},
-                "expect": {"type": "string", "description": "What should be true after the action."},
+                "expect": {"type": "string", "maxLength": 200,
+                           "description": "What should be true after the action."},
             },
             "required": ["thought", "action", "expect"],
         }

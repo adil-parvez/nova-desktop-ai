@@ -24,6 +24,7 @@ from nova.computer.runner import ThreadRunner
 from nova.config import AppSettings
 from nova.security.approvals import ApprovalBroker
 from nova.security.paths import FolderGuard, PathRejected
+from nova.security.redact import find_secrets, redact, redact_obj
 from nova.services.db import Database, utcnow
 from nova.services.events import EventBus
 from nova.tools.base import Risk, ToolContext, ToolRegistry, ToolResult
@@ -39,6 +40,10 @@ class RunningTask:
     cancel: threading.Event = field(default_factory=threading.Event)
     task: asyncio.Task | None = None
     status: str = "queued"
+    secrets: list[str] = field(default_factory=list)
+
+    def hide(self, value):
+        return redact_obj(value, self.secrets)
 
 
 class TaskStop(Exception):
@@ -63,7 +68,10 @@ class AgentEngine:
     def start(self, instruction: str) -> RunningTask:
         if self.current and self.current.status not in TERMINAL:
             raise RuntimeError("Another task is running. Stop it first.")
-        rt = RunningTask(id=str(uuid.uuid4()), instruction=instruction.strip())
+        # Passwords, codes and card numbers are removed before anything stores or sees them.
+        raw = instruction.strip()
+        secrets = find_secrets(raw)
+        rt = RunningTask(id=str(uuid.uuid4()), instruction=redact(raw, secrets), secrets=secrets)
         self.db.create_task(rt.id, rt.instruction)
         self.current = rt
         rt.task = asyncio.create_task(self._run(rt), name=f"task-{rt.id}")
@@ -128,8 +136,14 @@ class AgentEngine:
             status, error = "error", f"Unexpected error: {e}"
         finally:
             await self.bus.publish("agent.control", {"active": False})
-        report = summary or error or ""
-        self.db.update_task(rt.id, status=status, summary=report, error=error, finished_at=utcnow())
+        report = rt.hide(summary or error or "")
+        if status in ("cancelled", "timeout", "error"):
+            for step_id in self.db.close_running_steps(rt.id, "cancelled" if status == "cancelled"
+                                                       else "failed"):
+                await self.bus.publish("step.finished", {"task_id": rt.id, "step_id": step_id,
+                                                         "status": "cancelled" if status == "cancelled"
+                                                         else "failed"})
+        self.db.update_task(rt.id, status=status, summary=report, error=rt.hide(error), finished_at=utcnow())
         rt.status = status
         self.db.audit("task.finished", {"status": status, "summary": report[:500]}, rt.id)
         await self.bus.publish("task.finished", {"task_id": rt.id, "status": status,
@@ -228,11 +242,21 @@ class AgentEngine:
             except OSError:
                 pass
 
+    def _recent_history(self, history: list[str]) -> list[str]:
+        """Recent steps for the prompt: the latest result in full (a page's parts list can
+        be long, and a 600-character cut once hid a form's Send button), older ones short."""
+        recent = history[-self.settings.agent.history_steps_in_prompt:]
+        if not recent:
+            return recent
+        full = max(self.settings.agent.observation_char_budget,
+                   self.settings.browser.snapshot_char_budget) + 600
+        return [h if len(h) <= 400 else h[:400] + " ..." for h in recent[:-1]] + [recent[-1][:full]]
+
     async def _next_action(self, rt, plan, history, observation, note):
         folders = self.db.list_folders()
         sys = ACTOR_SYSTEM.format(tools=self.registry.prompt_listing())
         user = actor_user_message(rt.instruction, plan["steps"],
-                                  history[-self.settings.agent.history_steps_in_prompt:],
+                                  rt.hide(self._recent_history(history)),
                                   observation, folders, note)
         messages = [ChatMessage(role="system", content=sys), ChatMessage(role="user", content=user)]
         schema = self.registry.action_schema()
@@ -320,22 +344,24 @@ class AgentEngine:
                 from nova.tools.base import Assessment
                 assessment = Assessment(risk=Risk.DENY, description=tool.describe(args),
                                         deny_reason=str(e))
-            self.db.audit("tool.proposed", {"tool": tool.name, "args": args.model_dump(),
-                                            "risk": assessment.risk.value,
-                                            "description": assessment.description}, rt.id)
+            self.db.audit("tool.proposed", rt.hide({"tool": tool.name, "args": args.model_dump(),
+                                                    "risk": assessment.risk.value,
+                                                    "description": assessment.description}), rt.id)
             if repeat_block:
                 from nova.tools.base import Assessment
                 assessment = Assessment(
                     risk=Risk.DENY, description=assessment.description,
                     deny_reason="This exact action was already done twice. Use the earlier "
                                 "result, choose a different action, or finish.")
-            step_id = self.db.add_step(rt.id, index, tool.name, args.model_dump(), thought)
+            step_id = self.db.add_step(rt.id, index, tool.name, rt.hide(args.model_dump()),
+                                       rt.hide(thought))
             step_evt = {"task_id": rt.id, "step_id": step_id, "index": index, "tool": tool.name,
-                        "args": args.model_dump(), "description": assessment.description,
-                        "thought": thought, "expect": expect}
+                        "args": rt.hide(args.model_dump()),
+                        "description": rt.hide(assessment.description),
+                        "thought": rt.hide(thought), "expect": rt.hide(expect)}
 
             if assessment.risk == Risk.DENY:
-                msg = f"Blocked: {assessment.deny_reason}"
+                msg = rt.hide(f"Blocked: {assessment.deny_reason}")
                 self.db.finish_step(step_id, "blocked", msg)
                 await self.bus.publish("step.finished", {**step_evt, "status": "blocked", "result": msg})
                 history.append(f"#{index} {tool.name} {args.model_dump_json()} -> BLOCKED: "
@@ -350,11 +376,13 @@ class AgentEngine:
                 self.db.finish_step(step_id, "awaiting_approval", None)
                 await self.bus.publish("step.started", {**step_evt, "status": "awaiting_approval"})
                 await self._status(rt, "awaiting_approval")
-                decision = await self.approvals.request(rt.id, tool.name, args.model_dump(),
-                                                        assessment.description, thought,
+                decision = await self.approvals.request(rt.id, tool.name, rt.hide(args.model_dump()),
+                                                        rt.hide(assessment.description),
+                                                        rt.hide(thought),
                                                         timeout_s=ag.approval_timeout_s)
-                self.db.audit("approval." + decision, {"tool": tool.name,
-                                                       "description": assessment.description}, rt.id)
+                self.db.audit("approval." + decision, rt.hide({"tool": tool.name,
+                                                               "description": assessment.description}),
+                              rt.id)
                 if decision == "cancelled" or rt.cancel.is_set():
                     raise Cancelled()
                 await self._status(rt, "running")
@@ -384,18 +412,18 @@ class AgentEngine:
 
             shot = result.data.get("screenshot") or await self._screenshot(ctx)
             status = "done" if result.ok else "failed"
-            self.db.finish_step(step_id, status, result.message, shot)
+            self.db.finish_step(step_id, status, rt.hide(result.message), shot)
             self.db.audit("tool.result", {"tool": tool.name, "ok": result.ok,
                                           "verified": result.verified,
-                                          "message": result.message[:500]}, rt.id)
+                                          "message": rt.hide(result.message[:500])}, rt.id)
             await self.bus.publish("step.finished", {**step_evt, "status": status,
-                                                     "result": result.message,
+                                                     "result": rt.hide(result.message),
                                                      "verified": result.verified,
                                                      "screenshot": shot})
             check = "" if result.verified is None else (" (verified)" if result.verified else
                                                          " (NOT verified)")
             history.append(f"#{index} {tool.name} {args.model_dump_json()} -> "
-                           f"{'OK' if result.ok else 'FAILED'}{check}: {result.message[:600]}")
+                           f"{'OK' if result.ok else 'FAILED'}{check}: {result.message}")
             failures = 0 if result.ok else failures + 1
             if result.ok:
                 successful_actions += 1

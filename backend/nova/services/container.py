@@ -34,7 +34,7 @@ class Services:
 
     def apply_settings(self, s: AppSettings) -> None:
         """Settings objects are shared by reference, so update them in place."""
-        for section in ("model", "agent", "screen"):
+        for section in ("model", "agent", "screen", "browser"):
             target = getattr(self.settings, section)
             for k, v in getattr(s, section).model_dump().items():
                 setattr(target, k, v)

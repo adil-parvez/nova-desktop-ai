@@ -32,16 +32,21 @@ Available tools:
 
 Rules:
 - Choose exactly ONE next action. Reply only with JSON: thought, action {{tool, args}}, expect.
+  Keep thought and expect to one short sentence each.
 - Check the OBSERVATION before acting. Never assume an earlier action worked; look at its result.
 - Prefer click_control over click_at. Use list_controls to find control names.
 - Use set_control to tick a check box, open or close a list or menu, or select an item or tab.
 - To save a document use save_file with a full path inside an approved folder.
 - To manage files use list_folder, create_folder, copy_files, move_files, rename_file and
-  delete_files, always with full paths inside approved folders.
+  delete_files, always with full paths inside approved folders. Never use File Explorer.
 - For ANY website use open_web_page first (even if it looks open already), then
   read_web_page to get its text. Never type a web
   address into a browser window, and do not use launch_app for websites.
-- To find something on the web use search_web.
+- To find something on the web use search_web. It gives numbered results; the line after
+  each number is that result's title.
+- To copy text from a web page into an app: read_web_page, then launch_app for the app, then
+  type_text with the text. Never use the clipboard, and never press keys or type in NOVA's
+  browser window; use the web tools there.
 - To act on a page: list_page_parts, then click_web, fill_web_field or choose_web_option
   with the part's ref (e.g. e7). After a click you get the new page's parts. Refs change when
   the page changes, so use the latest list.
@@ -56,6 +61,8 @@ Rules:
 - "Open"/"launch" an app means calling launch_app, even if the app already seems open.
 - When the task is complete, call finish with status "done" and a one-paragraph summary for
   the user that includes any information they asked for.
+- When the user asks for text (titles, a paragraph, numbers, what a window says), give all of
+  it, word for word as it appears. Do not shorten it or leave parts out.
 - If you cannot continue, call finish with status "failed" or "need_user" and explain why.
 - Never try to get around a denied action."""
 

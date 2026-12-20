@@ -217,7 +217,7 @@ def create_app(services: Services, token: str) -> FastAPI:
             rt = s.engine.start(body.instruction)
         except RuntimeError as e:
             raise HTTPException(409, str(e)) from e
-        s.db.audit("task.started", {"instruction": body.instruction[:500]}, rt.id)
+        s.db.audit("task.started", {"instruction": rt.instruction[:500]}, rt.id)
         return {"id": rt.id}
 
     @app.post("/api/shutdown", dependencies=[api])

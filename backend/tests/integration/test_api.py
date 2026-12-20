@@ -58,6 +58,10 @@ def test_settings_update_validated(client_for):
     assert svc.settings.model.num_ctx == 4096 and svc.models.settings.num_ctx == 4096
     s["model"]["num_ctx"] = 999_999
     assert c.put("/api/settings", headers=H, json=s).status_code == 422
+    s["model"]["num_ctx"] = 4096
+    s["browser"]["search_url"] = "https://www.bing.com/search?q={query}"  # the Web settings
+    assert c.put("/api/settings", headers=H, json=s).status_code == 200
+    assert svc.settings.browser.search_url == "https://www.bing.com/search?q={query}"
 
 
 def test_folders(client_for, tmp_path):

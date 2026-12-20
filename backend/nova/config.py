@@ -36,7 +36,9 @@ class ModelSettings(BaseModel):
     keep_alive_minutes: int = Field(10, ge=0, le=120)
     num_thread: int | None = Field(None, ge=1, le=64)
     request_timeout_s: float = Field(120.0, ge=10, le=1800)
-    max_reply_tokens: int = Field(400, ge=64, le=4096)  # caps rambling replies
+    # Caps rambling replies. 400 cut off at least 12 replies on a real PC (type_text with a
+    # paragraph needs more); short replies are not slowed down by a higher cap.
+    max_reply_tokens: int = Field(1000, ge=64, le=4096)
 
 
 class AgentSettings(BaseModel):
@@ -64,7 +66,12 @@ class BrowserSettings(BaseModel):
     snapshot_char_budget: int = Field(3000, ge=500, le=20000)
 
 
+SETTINGS_VERSION = 2
+
+
 class AppSettings(BaseModel):
+    # Bumped when a default changes in a way saved settings should pick up (see upgrade_settings).
+    version: int = SETTINGS_VERSION
     model: ModelSettings = ModelSettings()
     agent: AgentSettings = AgentSettings()
     screen: ScreenSettings = ScreenSettings()
@@ -75,3 +82,15 @@ class AppSettings(BaseModel):
     allowed_apps: list[str] = Field(
         default_factory=lambda: ["notepad", "calculator", "chrome", "edge", "explorer"]
     )
+
+
+def upgrade_settings(data: dict) -> dict:
+    """Bring settings saved by an older NOVA up to date, keeping the user's own choices."""
+    version = int(data.get("version", 1) or 1)
+    if version < 2:
+        model = data.setdefault("model", {})
+        if model.get("max_reply_tokens") == 400:  # old default cut off real replies
+            model["max_reply_tokens"] = 1000
+    data["version"] = SETTINGS_VERSION
+    return data
+

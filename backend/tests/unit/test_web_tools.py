@@ -2,7 +2,14 @@
 
 import pytest
 
-from nova.browser.controller import FakeBrowser, FakePage, PageSignals, WebElement, search_url
+from nova.browser.controller import (
+    FakeBrowser,
+    FakePage,
+    PageSignals,
+    SearchResult,
+    WebElement,
+    search_url,
+)
 from nova.computer.fake import fake_backend
 from nova.computer.runner import ThreadRunner
 from nova.config import AppSettings
@@ -178,6 +185,18 @@ async def test_search_web_opens_results(ctx):
     assert r.ok and ctx.web_page_opened
     assert "q=blue+mugs+%26+cups" in ctx.browser.current.url
     assert search_url("https://x.test/s?q={query}", "a b") == "https://x.test/s?q=a+b"
+
+
+
+async def test_search_web_lists_titles_in_order(ctx):
+    ctx.browser.pages["html.duckduckgo.com"] = FakePage(
+        url="https://html.duckduckgo.com/html/?q=x", title="x at DuckDuckGo",
+        text="All regions Argentina Australia ...", results=[
+            SearchResult(title="First title", url="https://a.test/", snippet="About A."),
+            SearchResult(title="Second title", url="https://b.test/")])
+    r = await run(ctx, "search_web", query="x")
+    assert "1. First title\n   https://a.test/\n   About A.\n2. Second title" in r.message
+    assert "Argentina" not in r.message
 
 
 async def test_tabs(ctx):

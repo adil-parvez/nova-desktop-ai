@@ -29,6 +29,20 @@ def test_corrupt_settings_fall_back_to_defaults():
     assert db.load_settings() == AppSettings()
 
 
+def test_old_settings_get_the_new_reply_limit_but_keep_user_choices():
+    import json
+    db = Database(":memory:")
+    old = AppSettings().model_dump()
+    old.pop("version")
+    old["model"]["max_reply_tokens"] = 400
+    old["model"]["reasoning_model"] = "qwen3:1.7b"
+    with db.session() as ses, ses.begin():
+        ses.add(SettingRow(key="app", value=json.dumps(old)))
+    loaded = db.load_settings()
+    assert loaded.model.max_reply_tokens == 1000 and loaded.model.reasoning_model == "qwen3:1.7b"
+    assert loaded.version == 2
+
+
 def test_folders_and_tasks(tmp_path):
     db = Database(tmp_path / "t.db")
     db.add_folder("/a")
