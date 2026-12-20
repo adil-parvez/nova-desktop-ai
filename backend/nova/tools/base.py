@@ -58,6 +58,7 @@ class ToolContext:
     all_selected: int | None = None
     # Forms NOVA already warned about (empty fields); a second click sends anyway.
     warned_forms: set[str] = field(default_factory=set)
+    form_checks: dict[str, int] = field(default_factory=dict)  # form -> wrong-value refusals
 
     async def auto(self, fn, *args, timeout_s: float | None = None, **kw):
         return await self.automation.run(

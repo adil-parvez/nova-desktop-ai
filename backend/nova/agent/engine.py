@@ -71,6 +71,19 @@ def _with_exact_text(instruction: str, summary: str, text: str) -> str:
     return f"{summary}\n\nThe text, exactly as NOVA read it:\n{shown}"
 
 
+def _with_sent_values(summary: str, sent: list[str]) -> str:
+    """After a form was sent, the answer must match what really went (the real model once
+    reported 'Topic: Support' for a form sent with 'Sales')."""
+    if not sent:
+        return summary
+    have = (summary or "").lower()
+    values = [v.split(" = ", 1)[1].strip("'") for v in sent if " = " in v]
+    if all(v.lower() in have for v in values if v != "(empty)") and \
+            ("(empty)" not in values or "empty" in have):
+        return summary
+    return f"{summary}\n\nWhat the form really sent: " + "; ".join(sent) + "."
+
+
 def _tools_named_in(text: str, tools: list[str]) -> set[str]:
     """Tools a block or error message tells the model to use instead."""
     return {t for t in tools if t != "finish" and re.search(rf"\b{t}\b", text or "")}
@@ -379,6 +392,7 @@ class AgentEngine:
         stuck = False             # last action was blocked, denied or a pointless repeat
         stuck_tool, stuck_reason = "", ""
         last_read_text = ""       # text the last read tool returned, for exact answers
+        last_sent: list[str] = []  # "Label = 'value'" for the last form NOVA sent
         for index in range(1, ag.max_actions + 1):
             if rt.cancel.is_set():
                 raise Cancelled()
@@ -418,6 +432,7 @@ class AgentEngine:
                 summary = args.summary
                 if args.status == "done":
                     summary = _with_exact_text(rt.instruction, summary, last_read_text)
+                    summary = _with_sent_values(summary, last_sent)
                 return status, summary
 
             signature = (tool.name, args.model_dump_json())
@@ -528,6 +543,8 @@ class AgentEngine:
                     info = (info + [f"From {tool.name}:\n{result.message}"])[-2:]
                 if isinstance(result.data.get("text"), str):
                     last_read_text = result.data["text"]
+                if isinstance(result.data.get("sent"), list):
+                    last_sent = result.data["sent"]
             else:
                 stuck, stuck_tool, stuck_reason = True, tool.name, result.message
             if failures >= ag.max_consecutive_failures:

@@ -219,3 +219,47 @@ async def test_filling_a_dropdown_chooses_the_matching_option(ctx):
     assert res.ok and ctx.browser.values["e2"] == "Support"
     r = await risk(ctx, "fill_web_field", ref="e2", text="Billing")
     assert r.risk == Risk.DENY and "choose_web_option" in r.deny_reason and "Sales" in r.deny_reason
+
+
+def test_values_the_user_gave_are_found_and_checked():
+    from nova.browser.controller import FormField
+    from nova.tools.web import expected_values, form_problems
+
+    ask = ("Open http://127.0.0.1:8765/form.html, fill in the contact form with name Test User, "
+           "email test@example.com, topic Support, message Hello from NOVA, and send it.")
+    fields = [FormField(label="Full name", value="Test User", kind="text"),
+              FormField(label="Email", value="test@example.com", kind="email"),
+              FormField(label="Topic", value="Sales", kind="select",
+                        options=["Sales", "Support", "Other"]),
+              FormField(label="Message", value="", kind="textarea")]
+    assert expected_values(ask, fields) == {"Full name": "Test User", "Email": "test@example.com",
+                                            "Topic": "Support", "Message": "Hello from NOVA"}
+    wrong, empty = form_problems(ask, fields)
+    assert wrong == ["Topic should be 'Support' but is 'Sales'",
+                     "Message should be 'Hello from NOVA' but is empty"]
+    assert empty == []
+    fields[2].value, fields[3].value = "Support", "Hello from NOVA"
+    assert form_problems(ask, fields) == ([], [])
+
+
+async def test_wrong_values_block_sending_twice_then_the_card_warns(ctx):
+    ctx.instruction = "Fill in the form on shop.test with full name Alice, topic Support and send it"
+    await _open(ctx)
+    await run(ctx, "fill_web_field", ref="e1", text="Alice")
+    for _ in range(2):
+        r = await risk(ctx, "click_web", ref="e3")
+        assert r.risk == Risk.DENY and "Topic should be 'Support' but is 'Sales'" in r.deny_reason
+    ctx.warned_forms.add("https://shop.test/form#e3")  # other empty fields already warned about
+    r = await risk(ctx, "click_web", ref="e3")
+    assert r.risk == Risk.CONFIRM and "WARNING, not as the user asked: Topic" in r.description
+
+
+def test_summary_gets_the_values_really_sent():
+    from nova.agent.engine import _with_sent_values
+
+    sent = ["Full name = 'Test User'", "Topic = 'Sales'", "Message = (empty)"]
+    out = _with_sent_values("Sent with Topic: Support.", sent)
+    assert out.endswith("What the form really sent: Full name = 'Test User'; Topic = 'Sales'; "
+                        "Message = (empty).")
+    ok = "Sent: Test User, Sales, message empty."
+    assert _with_sent_values(ok, sent) == ok

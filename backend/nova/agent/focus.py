@@ -23,6 +23,8 @@ WEB_TOOLS = ["open_web_page", "read_web_page", "search_web", "list_page_parts", 
 DESKTOP_TOOLS = ["launch_app", "list_windows", "focus_window", "close_window", "type_text",
                  "press_keys", "list_controls", "click_control", "set_control", "click_at",
                  "scroll", "read_window", "take_screenshot", "save_file"]
+# Steps that take one action per form field.
+_REPEATABLE = {"fill_web_field", "choose_web_option"}
 # Results worth keeping in full for the answer or a later step.
 INFO_TOOLS = {"search_web", "read_web_page", "read_window", "list_folder"}
 
@@ -84,6 +86,16 @@ class PlanTracker:
             self.current += 1
 
     def record_success(self, tool: str) -> None:
+        if (tool in _REPEATABLE and self.current < len(self.steps)
+                and self.tools[self.current] in _REPEATABLE):
+            # Filling a form takes one action per field. Move through consecutive fill steps
+            # one at a time, but stay on the last one until something else succeeds (a plan
+            # with a single "fill in every field" step had NOVA say "send" after one field).
+            nxt = self.current + 1
+            if nxt < len(self.steps) and self.tools[nxt] in _REPEATABLE:
+                self.done[self.current] = True
+                self.current = nxt
+            return
         for i in range(self.current, len(self.steps)):
             if self.tools[i] == tool:
                 for j in range(self.current, i + 1):
@@ -126,7 +138,11 @@ class PlanTracker:
                     "call finish and put the answer or result in the summary; if something is "
                     "still missing, do that first.")
         step, tool = now
-        return f"Do step {self.current + 1} now: {step}" + (f" (use {tool})." if tool else ".")
+        text = f"Do step {self.current + 1} now: {step}" + (f" (use {tool})." if tool else ".")
+        if tool in _REPEATABLE:
+            text += (" Do this for every field the user gave a value for, one action each, "
+                     "then go on to the next step.")
+        return text
 
 
 _TYPING_TOOLS = {"type_text", "press_keys", "save_file", "click_control", "set_control"}

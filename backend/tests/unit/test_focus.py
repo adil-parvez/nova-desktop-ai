@@ -101,3 +101,19 @@ def test_repair_plan_completes_a_form_plan():
                            launches={}, asked_to_save=False, instruction=ask)
     assert tools == ["open_web_page", "read_web_page", "list_page_parts", "fill_web_field",
                      "click_web", "finish"]
+
+
+def test_a_single_fill_step_stays_until_something_else_succeeds():
+    t = PlanTracker(["Open", "Fill in every field", "Send", "Report"],
+                    ["open_web_page", "fill_web_field", "click_web", "finish"])
+    t.record_success("open_web_page")
+    t.record_success("fill_web_field")
+    t.record_success("fill_web_field")
+    assert t.now() == ("Fill in every field", "fill_web_field")
+    assert "for every field" in t.next_step_text()
+    t.record_success("click_web")
+    assert t.finished
+    # Separate fill steps are walked one by one.
+    t = PlanTracker(["Name", "Email", "Send"], ["fill_web_field", "fill_web_field", "click_web"])
+    t.record_success("fill_web_field")
+    assert t.now() == ("Email", "fill_web_field")

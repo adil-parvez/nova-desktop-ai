@@ -80,6 +80,7 @@ class FormField(BaseModel):
     value: str = ""
     kind: str = ""          # input type or tag
     secret: bool = False    # password, card or one-time-code field: value never shown
+    options: list[str] = []  # for drop-down lists
 
     @property
     def empty(self) -> bool:
@@ -237,7 +238,8 @@ _FORM_FIELDS_JS = """e => {
     out.push({label: label.replace(/\\s+/g, ' ').trim().slice(0, 60),
               value: String(value).slice(0, 80),
               kind: tag === 'input' ? (type || 'text') : tag,
-              secret: type === 'password' || /cc-|one-time-code/.test(ac)});
+              secret: type === 'password' || /cc-|one-time-code/.test(ac),
+              options: tag === 'select' ? Array.from(f.options).map(o => o.label || o.text) : []});
   }
   return out;
 }"""
@@ -715,7 +717,8 @@ class FakeBrowser:
             value = self.values.get(r, p.options[0] if p.tag == "select" and p.options else "")
             kind = p.tag if p.tag in ("select", "textarea") else (p.type or "text")
             out.append(FormField(label=p.label or p.name or r, value=value, kind=kind,
-                                 secret=p.type == "password" or "cc-" in p.autocomplete))
+                                 secret=p.type == "password" or "cc-" in p.autocomplete,
+                                 options=list(p.options)))
         return out
 
     def click(self, ref: str) -> PageText:

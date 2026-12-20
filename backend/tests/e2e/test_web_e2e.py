@@ -62,7 +62,7 @@ async def test_empty_field_stops_the_first_send_and_the_report_shows_real_values
     t = await run_to_end(svc, "Fill in the form on shop.test as Alice with message Hello and "
                               "send it", approve=True)
     assert [s.status for s in t.steps][2:] == ["blocked", "done", "done"]
-    assert "still empty: Message" in t.steps[2].result
+    assert "Message should be 'Hello' but is empty" in t.steps[2].result
     assert svc.browser.clicked == ["e3"]
     assert "sent with: Full name = 'Alice'; Topic = 'Sales'; Message = 'Hello'" in t.steps[4].result
 

@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from nova.browser.controller import PAGE_KEYS, search_url
+from nova.browser.controller import PAGE_KEYS, FormField, search_url
 from nova.computer.base import AutomationError
 from nova.tools.base import Assessment, Risk, Tool, ToolContext, ToolResult
 
@@ -73,6 +73,58 @@ async def _need_page(ctx: ToolContext, desc: str) -> Assessment | None:
 
 async def _element(ctx: ToolContext, ref: str):
     return await ctx.web(ctx.browser.element, ref)
+
+
+_VALUE_END = r"(?=\s*(?:,|;|\band\b|\bthen\b|\.\s|\.$|$))"
+
+
+def _label_keys(label: str) -> list[str]:
+    words = re.findall(r"[a-z]+", label.lower())
+    keys = [" ".join(words)] if words else []
+    keys += [w for w in (words[-1:] + words[:1]) if len(w) > 2 and w not in keys]
+    return keys
+
+
+def expected_values(instruction: str, fields: list[FormField]) -> dict[str, str]:
+    """Values the user gave for form fields: "with name Test User, topic Support, ..."
+
+    Returns label -> value. For a drop-down list, the option named in the instruction."""
+    text = instruction or ""
+    out: dict[str, str] = {}
+    for f in fields:
+        if f.secret:
+            continue
+        for key in _label_keys(f.label):
+            m = re.search(rf"\b{re.escape(key)}\s*(?:is|=|:|as)?\s*[\"']?(?P<v>[^,;\n\"']+?)"
+                          rf"[\"']?{_VALUE_END}", text, re.I)
+            if m and m.group("v").strip():
+                out[f.label] = m.group("v").strip()
+                break
+        if f.options:
+            named = [o for o in f.options
+                     if re.search(rf"\b{re.escape(o)}\b", text, re.I)]
+            given = out.get(f.label, "")
+            pick = next((o for o in named if o.lower() == given.lower()), None)
+            if pick is None and len(named) == 1:
+                pick = named[0]
+            if pick is not None:
+                out[f.label] = pick
+            else:
+                out.pop(f.label, None)
+    return out
+
+
+def form_problems(instruction: str, fields: list[FormField]) -> tuple[list[str], list[str]]:
+    """(values that differ from what the user gave, other empty fields)."""
+    want = expected_values(instruction, fields)
+    wrong, empty = [], []
+    for f in fields:
+        if f.label in want and f.value.strip().lower() != want[f.label].strip().lower():
+            now = f"'{f.value}'" if f.value.strip() else "empty"
+            wrong.append(f"{f.label} should be '{want[f.label]}' but is {now}")
+        elif f.empty:
+            empty.append(f.label)
+    return wrong, empty
 
 
 async def _page_url(ctx: ToolContext) -> str:
@@ -139,17 +191,26 @@ class ClickWeb(Tool):
             return Assessment(risk=Risk.CONFIRM, description=(
                 f"{desc}. It downloads a file into {ctx.folders.approved[0]}"))
         if el.is_submit:
+            # Check the form against the request before it goes (the real model sent a form
+            # with the message empty, and another time with the wrong topic).
             fields = await ctx.web(ctx.browser.form_fields, a.ref)
-            empty = [f.label for f in fields if f.empty]
+            wrong, empty = form_problems(ctx.instruction, fields)
             key = f"{await _page_url(ctx)}#{a.ref}"
+            tries = ctx.form_checks.get(key, 0)
+            if wrong and tries < 2:
+                ctx.form_checks[key] = tries + 1
+                return _deny(desc, "Not sent yet: " + "; ".join(wrong) + ". Fix these with "
+                                   "fill_web_field (it also chooses drop-down options), then "
+                                   "send again.")
             if empty and key not in ctx.warned_forms:
                 ctx.warned_forms.add(key)
                 return _deny(desc, "Not sent yet: these fields are still empty: "
                                    + ", ".join(empty) + ". Fill them with fill_web_field "
                                    "first. If they should stay empty, click again.")
             shown = "; ".join(f.shown() for f in fields)
+            warn = (" WARNING, not as the user asked: " + "; ".join(wrong)) if wrong else ""
             return Assessment(risk=Risk.CONFIRM, description=(
-                f"{desc}. It submits the form" + (f" with: {shown}" if shown else "")))
+                f"{desc}. It submits the form" + (f" with: {shown}" if shown else "") + warn))
         if _SENSITIVE_CLICK.search(el.words()):
             return Assessment(risk=Risk.CONFIRM, description=(
                 f"{desc}. It may send, buy, sign in or change something"))
@@ -162,18 +223,20 @@ class ClickWeb(Tool):
         downloads = el.download or bool(el.href and _DOWNLOAD_EXT.search(el.href))
         await ctx.web(ctx.browser.set_download_dir,
                       ctx.folders.approved[0] if downloads and ctx.folders.approved else None)
-        sent = ""
+        sent, sent_data = "", {}
         if el.is_submit:
             # Report what was really sent, so the summary is not built from what the model
             # believes it typed.
             fields = await ctx.web(ctx.browser.form_fields, a.ref)
             sent = " The form was sent with: " + "; ".join(f.shown() for f in fields) + "."
+            sent_data = {"sent": [f.shown() for f in fields if not f.secret]}
         try:
             await ctx.web(ctx.browser.click, a.ref)
         finally:
             if downloads:
                 await ctx.web(ctx.browser.set_download_dir, None)
-        return ToolResult(ok=True, message=await page_view(ctx, f"Clicked {a.ref}.{sent}"))
+        return ToolResult(ok=True, message=await page_view(ctx, f"Clicked {a.ref}.{sent}"),
+                          data=sent_data)
 
 
 def _matching_option(options: list[str], text: str) -> str | None:
