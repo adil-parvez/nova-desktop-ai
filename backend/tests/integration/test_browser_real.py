@@ -211,3 +211,10 @@ def test_form_fields_and_their_values(browser, site):
     assert [f.empty for f in fields] == [True, True, False, True]
     browser.fill(_ref(snap, 'textbox "Message"'), "Hello")
     assert browser.form_fields(send)[3].shown() == "Message = 'Hello'"
+
+
+def test_submit_button_of_a_form(browser, site):
+    browser.open(site.url + "/form.html")
+    snap = browser.snapshot(3000).text
+    assert browser.submit_button(_ref(snap, 'textbox "Message"')) == ("Send message",
+                                                                     _ref(snap, "Send message"))

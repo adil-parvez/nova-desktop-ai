@@ -127,6 +127,26 @@ def form_problems(instruction: str, fields: list[FormField]) -> tuple[list[str],
     return wrong, empty
 
 
+async def _form_progress(ctx: ToolContext, ref: str) -> tuple[str, dict]:
+    """After filling a field: what is still to do in this form, or that it is ready to send.
+
+    Seen with the real model: it filled the last field again and again and never sent."""
+    try:
+        fields = await ctx.web(ctx.browser.form_fields, ref)
+    except AutomationError:
+        return "", {}
+    if not fields or not expected_values(ctx.instruction, fields):
+        return "", {}
+    wrong, empty = form_problems(ctx.instruction, fields)
+    if wrong:
+        return " Still to do: " + "; ".join(wrong) + ".", {}
+    button = await ctx.web(ctx.browser.submit_button, ref)
+    where = f" '{button[0]}' ({button[1]})" if button else ""
+    left = f" (still empty, not given by the user: {', '.join(empty)})" if empty else ""
+    return (f" Every field the user gave is filled in correctly{left}. Do not fill them again. "
+            f"Next: click the send button{where} with click_web."), {"form_complete": True}
+
+
 async def _page_url(ctx: ToolContext) -> str:
     try:
         return (await ctx.web(ctx.browser.read, 1)).url
@@ -294,13 +314,18 @@ class FillWebField(Tool):
             option = _matching_option(el.options, a.text) or a.text
             chosen = await ctx.web(ctx.browser.choose, a.ref, option)
             ok = chosen.strip().lower() == option.strip().lower()
-            return ToolResult(ok=ok, verified=ok, message=f"{a.ref} is a drop-down list; chose "
-                                                          f"'{chosen}'.")
+            note, data = await _form_progress(ctx, a.ref) if ok else ("", {})
+            return ToolResult(ok=ok, verified=ok, data=data, message=(
+                f"{a.ref} is a drop-down list; chose '{chosen}'.{note}"))
         value = await ctx.web(ctx.browser.fill, a.ref, a.text)
         ok = value.strip() == a.text.strip()
-        return ToolResult(ok=ok, verified=ok, message=(
-            f"Typed into {a.ref}; the field now says \"{value[:200]}\"." if ok else
-            f"The field {a.ref} says \"{value[:200]}\", not the text that was meant. Try again."))
+        if not ok:
+            return ToolResult(ok=False, verified=False, message=(
+                f"The field {a.ref} says \"{value[:200]}\", not the text that was meant. "
+                "Try again."))
+        note, data = await _form_progress(ctx, a.ref)
+        return ToolResult(ok=True, verified=True, data=data, message=(
+            f"Typed into {a.ref}; the field now says \"{value[:200]}\".{note}"))
 
 
 class ChooseWebOption(Tool):
@@ -328,7 +353,9 @@ class ChooseWebOption(Tool):
     async def run(self, a, ctx):
         chosen = await ctx.web(ctx.browser.choose, a.ref, a.option)
         ok = chosen.strip().lower() == a.option.strip().lower()
-        return ToolResult(ok=ok, verified=ok, message=f"{a.ref} now shows '{chosen}'.")
+        note, data = await _form_progress(ctx, a.ref) if ok else ("", {})
+        return ToolResult(ok=ok, verified=ok, data=data,
+                          message=f"{a.ref} now shows '{chosen}'.{note}")
 
 
 class PressWebKey(Tool):

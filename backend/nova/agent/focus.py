@@ -109,6 +109,12 @@ class PlanTracker:
                 self.current += 1
         self._skip_finished()
 
+    def skip_repeatable(self) -> None:
+        """The form is filled in: move past the fill steps to what comes next."""
+        while self.current < len(self.steps) and self.tools[self.current] in _REPEATABLE:
+            self.done[self.current] = True
+            self.current += 1
+
     @property
     def finished(self) -> bool:
         return self.current >= len(self.steps) or self.tools[self.current] == "finish"
@@ -152,6 +158,10 @@ _FORM_TASK = re.compile(r"\b(fill(ing)? (in|out)|complete|submit)\b|\bform\b.*\b
                         re.I)
 
 
+def is_form_task(instruction: str) -> bool:
+    return bool(_FORM_TASK.search(instruction or "")) and "form" in (instruction or "").lower()
+
+
 def repair_plan(steps: list[str], tools: list[str], *, launches: dict[str, str],
                 asked_to_save: bool, instruction: str = "") -> tuple[list[str], list[str]]:
     """Fix plan mistakes the real model made, before it acts on them.
@@ -192,7 +202,7 @@ def repair_plan(steps: list[str], tools: list[str], *, launches: dict[str, str],
                 out.insert(at, (f"Open {launches[key]}", "launch_app"))
     # 4. A form to fill in and send needs its fields listed, filled and sent (a plan once
     # stopped after listing the fields, and the model then rushed and sent an empty field).
-    if _FORM_TASK.search(instruction) and "form" in instruction.lower():
+    if is_form_task(instruction):
         have = {t for _, t in out}
         end = next((i for i, (_, t) in enumerate(out) if t == "finish"), len(out))
         add = []

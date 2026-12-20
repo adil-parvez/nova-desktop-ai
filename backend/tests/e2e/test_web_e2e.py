@@ -96,3 +96,30 @@ async def test_password_and_card_in_instruction_are_never_stored(make_services):
     assert "Sup3rSecret" not in joined
     assert "4242 4242 4242 4242" not in joined and "4242424242424242" not in joined
     assert "[hidden]" in t.instruction and "[card number hidden]" in t.instruction
+
+
+async def test_done_is_refused_until_the_form_is_really_sent(make_services):
+    """Regression: the real model said "successfully submitted" without sending, after
+    clicking a text box instead of Send."""
+    svc, _, _ = make_services([
+        plan("Open", "Fill", "Send"), act("open_web_page", url="shop.test"),
+        act("fill_web_field", ref="e1", text="Alice"),
+        act("choose_web_option", ref="e2", option="Support"),
+        act("click_web", ref="e1"),                      # not the send button
+        finish("The form was successfully submitted."),  # refused: nothing was sent
+        act("click_web", ref="e3"), finish("Sent."),
+    ], pages=_form_site())
+    t = await run_to_end(svc, "Fill in the form on shop.test with full name Alice, topic "
+                              "Support, and send it", approve=True)
+    assert t.status == "completed" and svc.browser.clicked == ["e1", "e3"]
+    assert "Every field the user gave is filled in correctly" in t.steps[2].result
+    assert "Next: click the send button 'Send message' (e3)" in t.steps[2].result
+
+
+async def test_repeating_a_blocked_action_repeats_its_hint(make_services, approved):
+    svc, _, _ = make_services([
+        plan("List"), act("list_folder", path=str(approved / "Docs")),
+        act("list_folder", path=str(approved / "Docs")), finish("x", status="failed")])
+    (approved / "files" / "Docs").mkdir(parents=True)
+    t = await run_to_end(svc, f"List {approved / 'files' / 'Docs'}")
+    assert all("Did you mean" in s.result for s in t.steps)

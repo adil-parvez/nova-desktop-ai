@@ -11,7 +11,14 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nova.agent.focus import INFO_TOOLS, PlanTracker, repair_plan, task_kinds, tools_for
+from nova.agent.focus import (
+    INFO_TOOLS,
+    PlanTracker,
+    is_form_task,
+    repair_plan,
+    task_kinds,
+    tools_for,
+)
 from nova.agent.prompts import (
     ACTOR_SYSTEM,
     PLANNER_SYSTEM,
@@ -52,6 +59,7 @@ class RunningTask:
 _READ_ONLY = INFO_TOOLS | {"list_page_parts", "list_controls", "list_windows", "list_tabs"}
 
 
+_SEND_WORD = re.compile(r"\b(send|submit)\b", re.I)
 _EXACT_TEXT = re.compile(r"\b(exactly|word for word|verbatim|what (it|the [\w ]{1,20}) says|"
                          r"all (of )?the text|read (out )?(all )?(of )?the text)\b", re.I)
 
@@ -357,6 +365,10 @@ class AgentEngine:
                     f"Call launch_app with app '{app}' (even if it already seems open).")
         if url_in_text(rt.instruction) and not ctx.web_page_opened:
             return "The user named a website. Call open_web_page with that address first."
+        if is_form_task(rt.instruction) and _SEND_WORD.search(rt.instruction) and not ctx.form_sent:
+            # Seen with the real model: "successfully submitted" without any send.
+            return ("The form has not been sent yet. Fill in what the user gave, then click "
+                    "the form's send button with click_web.")
         return ""
 
     async def _loop(self, rt: RunningTask) -> tuple[str, str]:
@@ -385,9 +397,11 @@ class AgentEngine:
         history: list[str] = []
         failures = 0
         last_signature, repeats = None, 0
+        last_ok = False           # the previous action ran and succeeded
         successful_actions, early_finishes = 0, 0
         note = None
         tracker = PlanTracker(plan["steps"], plan.get("tools", []))
+        form_task = is_form_task(rt.instruction)
         info: list[str] = []      # latest useful results, kept in full for the answer
         stuck = False             # last action was blocked, denied or a pointless repeat
         stuck_tool, stuck_reason = "", ""
@@ -440,7 +454,10 @@ class AgentEngine:
             last_signature = signature
             # Reading the same thing again right away gives the same answer, so the second
             # time is already blocked for read-only tools; others are blocked the third time.
-            repeat_block = repeats >= (1 if tool.name in _READ_ONLY else 2)
+            # Only a repeat of something that worked: a repeat of a blocked action gets the
+            # tool's own reason again, with its path hint (it had got "this was just done").
+            repeat_block = last_ok and repeats >= (1 if tool.name in _READ_ONLY else 2)
+            last_ok = False
 
             try:
                 assessment = await tool.assess(args, ctx)
@@ -535,10 +552,17 @@ class AgentEngine:
             history.append(f"#{index} {tool.name} {args.model_dump_json()} -> "
                            f"{'OK' if result.ok else 'FAILED'}{check}: {result.message}")
             failures = 0 if result.ok else failures + 1
+            last_ok = result.ok
             if result.ok:
                 successful_actions += 1
-                if result.verified is not False:
+                if result.data.get("form_complete"):
+                    tracker.skip_repeatable()
+                if tool.name == "click_web" and form_task and not result.data.get("sent"):
+                    pass  # only really sending the form completes the send step
+                elif result.verified is not False:
                     tracker.record_success(tool.name)
+                if result.data.get("sent") is not None:
+                    ctx.form_sent = True
                 if tool.name in INFO_TOOLS:
                     info = (info + [f"From {tool.name}:\n{result.message}"])[-2:]
                 if isinstance(result.data.get("text"), str):

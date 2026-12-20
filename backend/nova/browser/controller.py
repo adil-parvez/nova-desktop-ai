@@ -117,6 +117,7 @@ class BrowserController(Protocol):
     def signals(self) -> PageSignals: ...
     def search_results(self, limit: int) -> list[SearchResult]: ...
     def form_fields(self, ref: str | None) -> list[FormField]: ...
+    def submit_button(self, ref: str) -> tuple[str, str] | None: ...
     def click(self, ref: str) -> PageText: ...
     def fill(self, ref: str, text: str) -> str: ...
     def choose(self, ref: str, option: str) -> str: ...
@@ -525,6 +526,22 @@ class PlaywrightBrowser:
             raise self._closed(e) or AutomationError(f"Could not read the results: {e}") from e
         return [SearchResult(**r) for r in found[:limit]]
 
+    def submit_button(self, ref: str) -> tuple[str, str] | None:
+        """(text, ref) of the send button of the form a part belongs to."""
+        page = self._current()
+        try:
+            text = self._locate(ref).first.evaluate(
+                "e => { const f = e.form || e.closest('form'); if (!f) return '';"
+                " const b = f.querySelector('button[type=submit], input[type=submit],"
+                " button:not([type])'); return b ? (b.innerText || b.value || '').trim() : ''; }")
+            if not text:
+                return None
+            snap = page.aria_snapshot(mode="ai", timeout=10000)
+        except Exception:  # noqa: BLE001 - only a hint
+            return None
+        m = re.search(r'button "' + re.escape(text) + r'"[^\n]*?\[ref=([a-z0-9]+)\]', snap)
+        return (text, m.group(1)) if m else None
+
     def form_fields(self, ref: str | None) -> list[FormField]:
         page = self._current()
         try:
@@ -708,6 +725,12 @@ class FakeBrowser:
 
     def search_results(self, limit: int) -> list[SearchResult]:
         return self._cur().results[:limit]
+
+    def submit_button(self, ref: str) -> tuple[str, str] | None:
+        for r, p in self._cur().parts.items():
+            if p.is_submit and p.in_form:
+                return p.text or p.label or r, r
+        return None
 
     def form_fields(self, ref: str | None) -> list[FormField]:
         out = []
